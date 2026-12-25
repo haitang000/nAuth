@@ -21,6 +21,7 @@ public class NAuth extends JavaPlugin implements Listener {
     private final Map<UUID, Session> pending = new HashMap<>();
     private WebProcess web;
     private WaitingArea area;
+    private ProxyTransfer transfer;
     private int maintenance;
     private String origin;
     private int timeout;
@@ -46,6 +47,13 @@ public class NAuth extends JavaPlugin implements Listener {
         getServer().getScheduler().runTaskTimer(this, this::tick, 1L, 2L);
         try {
             saveDefaultConfig();
+            if (getConfig().getBoolean("transfer.enabled", false)) {
+                try {
+                    transfer = new ProxyTransfer(this);
+                } catch (RuntimeException ex) {
+                    getLogger().log(Level.SEVERE, "跨服跳转未启用，本服登录仍可用。请检查 transfer 配置。", ex);
+                }
+            }
             timeout = getConfig().getInt("timeout-seconds");
             if (timeout < 30 || timeout > 900) throw new IllegalArgumentException("timeout-seconds 应在 30 到 900 之间");
             origin = getConfig().getString("public-url", "").trim().replaceAll("/+$", "");
@@ -59,6 +67,10 @@ public class NAuth extends JavaPlugin implements Listener {
 
     @Override public void onDisable() {
         ready = false;
+        if (transfer != null) {
+            transfer.close();
+            transfer = null;
+        }
         for (Session s : new ArrayList<>(pending.values())) reject(s, "验证服务已关闭");
         if (web != null) web.close();
         pending.clear();
@@ -87,6 +99,7 @@ public class NAuth extends JavaPlugin implements Listener {
             return;
         }
         UUID uuid = p.getUniqueId();
+        if (transfer != null) transfer.cancel(uuid);
         verified.remove(uuid);
         byte[] nonce = new byte[32];
         random.nextBytes(nonce);
@@ -153,7 +166,10 @@ public class NAuth extends JavaPlugin implements Listener {
     @EventHandler public void quit(PlayerQuitEvent e) {
         Player p = e.getPlayer();
         UUID uuid = p.getUniqueId();
-        if (verified.get(uuid) == p) verified.remove(uuid);
+        if (verified.get(uuid) == p) {
+            verified.remove(uuid);
+            if (transfer != null) transfer.cancel(uuid);
+        }
         Session s = pending.get(uuid);
         if (s != null && s.player == p) finish(s, false);
     }
@@ -218,6 +234,7 @@ public class NAuth extends JavaPlugin implements Listener {
                 verified.put(uuid, s.player);
                 web.send("ACK " + s.token);
                 s.player.sendMessage("§a[nAuth] 验证成功，欢迎进入游戏！");
+                if (transfer != null) transfer.request(s.player);
             }
         }
         long now = System.currentTimeMillis();
@@ -240,6 +257,10 @@ public class NAuth extends JavaPlugin implements Listener {
         Player p = (Player) sender;
         Session s = pending.get(p.getUniqueId());
         if (s != null && s.player == p) prompt(s);
+        else if (!locked(p) && args.length == 1 && "retry".equalsIgnoreCase(args[0])) {
+            if (transfer != null) transfer.request(p);
+            else p.sendMessage("§e[nAuth] 本服未开启登录后跨服。");
+        }
         else if (!locked(p) && args.length == 1 && "setspawn".equalsIgnoreCase(args[0])) {
             if (p.hasPermission("nauth.setspawn")) area.setPoint(p);
             else p.sendMessage("§c你没有设置验证点的权限。");

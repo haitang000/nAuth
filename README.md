@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/haitang000/nAuth/actions/workflows/ci.yml/badge.svg)](https://github.com/haitang000/nAuth/actions/workflows/ci.yml)
 
-Bukkit 系列单服登录插件。玩家从游戏里的私聊链接打开系统浏览器，网页完成后自动回到可操作状态。无需客户端模组。服务端无法强制弹出原版客户端内嵌浏览器。
+Bukkit 系列网页登录插件，支持单服和代理网络的独立登录服。玩家从游戏里的私聊链接打开系统浏览器，完成验证后可自动跳到大厅或游戏服。无需客户端模组。
 
 ## 安装与本机试用
 
@@ -30,6 +30,39 @@ waiting-point:
 - 选择世界边界内的完整方块，推荐石头、玻璃或木板，正上方保留两格空气。插件用保守的材质列表检查地面，半砖、楼梯、地毯、雪层和水均不可用。建议保护该位置，避免其他玩家在验证期间拆改。固定点失效或自动选点失败时将拒绝本次登录，修复配置或地面后可重新连接。
 - 登录时会离开载具，传送到方块中心，施加失明效果，临时将步行和飞行速度设为零，并拦截位移、击退和外部传送。允许转头。等待中的玩家彼此隐藏。插件不循环传送玩家，也不改动服务端的数据包速率限制。Bukkit 本身仍会对[被取消的移动事件](https://hub.spigotmc.org/javadocs/bukkit/org/bukkit/event/player/PlayerMoveEvent.html)进行位置纠正。
 - 完成验证后恢复原位置、朝向、步行和飞行速度、碰撞设置及原有失明效果。中途断线、超时或验证服务退出时也会清理临时状态。验证前的返回位置随 Bukkit 玩家数据保存，若断线时无法传回，重连后继续使用原记录。原世界需保持加载，传送限制插件应允许 nAuth 的两次传送。
+
+## 登录后跳转到其他服务器
+
+在代理网络中，把 nAuth 安装在登录服上。玩家经代理进入登录服，网页验证成功后，nAuth 先恢复玩家状态，再通过 [BungeeCord 插件消息通道](https://docs.papermc.io/paper/dev/plugin-messaging/#bungeecord-channel)发送 `Connect` 请求。支持 Velocity、BungeeCord 和实现同一协议的代理，无需在代理上安装 nAuth。
+
+在登录服的 `plugins/nAuth/config.yml` 中加入或修改下面这段，保存后重启。默认关闭，旧配置也会维持单服行为。
+
+```yaml
+transfer:
+  enabled: true
+  target: 'lobby'
+  delay-ticks: 10
+```
+
+- `target` 填代理中注册的目标服名称，区分大小写。请替换为自己的名称，勿填 IP、端口或登录服自身。目标服不需要重复安装 nAuth。
+- `delay-ticks` 可设为 0–200，默认在验证成功后等 10 tick，正常约半秒。玩家断线后会取消待发送的请求。
+- 网页成功表示登录服已通过验证。若发送后约 5 秒仍在登录服，聊天栏会提示输入 `/nauth retry`。重试只连接配置的目标，无法由玩家指定其他服务器。
+
+### Velocity 示例
+
+合并下列设置到现有 `velocity.toml` 对应区段，避免重复声明表。示例假设登录服和大厅与代理在同一台机器。其他代理需支持 BungeeCord 的 `Connect` 子通道。
+
+```toml
+[servers]
+auth = "127.0.0.1:25566"
+lobby = "127.0.0.1:25567"
+try = ["auth"]
+
+[advanced]
+bungee-plugin-message-channel = true
+```
+
+**代理端也需要限制未验证的转服行为。** nAuth 只能管控登录服。按 [Velocity 配置说明](https://docs.papermc.io/velocity/configuration/)检查默认入口、强制主机与回退列表，确保玩家先到登录服。请在代理权限系统中限制普通玩家默认拥有的 [`velocity.command.server` 权限](https://docs.papermc.io/velocity/built-in-commands/)，并检查其他代理插件提供的切服命令。配置真实 IP 和 UUID 转发，后端端口只允许可信代理访问。在目标服离线时也请验证玩家不会绕过登录。
 
 ## 公网部署
 
@@ -79,10 +112,11 @@ server {
 | --- | --- |
 | 玩家 `/nauth` | 重新显示当前连接的链接，不延长有效期 |
 | 已验证玩家 `/nauth forget` | 撤销该账号全部浏览器的免密凭据，当前连接继续有效 |
+| 已验证玩家 `/nauth retry` | 跨服开启时重新请求连接配置的目标服 |
 | 已验证管理员 `/nauth setspawn` | 设定固定验证点，需要 `nauth.setspawn` 权限，默认 OP 拥有 |
 | 控制台 `nauth` | 显示服务状态和等待验证人数 |
 
-- 待验证玩家会受到 Bukkit 事件限制，覆盖移动、传送、聊天、命令、背包、方块、物品交互和伤害等。其他插件的登录奖励、代理端命令、自定义数据包或直接执行的操作仍需单独检查。请在实际插件组合上验收。当前版本面向普通 Bukkit/Spigot/Paper 单服，不支持 Folia 和跨服共享会话。
+- 待验证玩家会受到 Bukkit 事件限制，覆盖移动、传送、聊天、命令、背包、方块、物品交互和伤害等。其他插件的登录奖励、代理端命令、自定义数据包或直接执行的操作仍需单独检查。支持普通 Bukkit/Spigot/Paper 服务端，不支持 Folia 和多台登录服共享会话。
 - **离线服首次绑定有抢注风险。** 人机验证不能证明玩家拥有某个正版角色。已有离线服上线前应限制首批进服名单并核验原玩家，尤其是管理员。不要直接沿用未核验的离线 OP 权限。切换在线模式或代理 UUID 规则前请先规划数据迁移。当前版本不提供自助找回密码。
 - 数据位于 `plugins/nAuth/nauth.sqlite`。备份前正常停服，备份整个数据目录并限制读取权限。SQLite 使用 WAL，勿在运行中仅复制主文件。升级前备份，替换 JAR 后重启，`runtime/` 内容由插件重写。请勿热重载。
 - 插件启动失败或验证进程退出时会拒绝新登录。若日志提示进程退出，检查 Node.js 版本、端口占用、数据目录权限、私有题库和配置，再重启。请确认插件本身在插件列表中已启用，卸载或禁用插件后它无法保护服务器。
@@ -96,6 +130,6 @@ server {
 使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。产物为 `build/libs/nAuth-1.0.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。
 
 - 默认构建用 Spigot 1.14 编译，再以 26.4.1 API 交叉编译，执行 `node --test test/auth.test.mjs`。另做过 1.16.5、1.18.2、1.20.6、1.21.11 和 26.1.2 API 编译检查。
-- 可选 `./gradlew.bat smoke` 使用 JDK 21、MockBukkit 和 Paper 1.21.11 API 加载实际 JAR，需本机 8790 端口空闲。检查进程启动、会话建立、命令拦截、半砖起点、验证点安全、移动与转头、致盲、多人碰撞隔离、断线重连和模拟放行后的状态恢复。
+- 可选 `./gradlew.bat smoke` 使用 JDK 21、MockBukkit 和 Paper 1.21.11 API 加载实际 JAR，需本机 8790 端口空闲。分别检查单服和代理模式，覆盖命令拦截、位置和状态恢复、模拟放行、跨服消息格式、重试冷却和断线取消。
 - 自动化测试覆盖严格模式的 nCaptcha 验证意图、PoW 发题和伪造令牌拒绝。成功流程在隔离测试中省略人工挑战，使用 nCaptcha 自身的令牌签发和消费逻辑。测试代码不进 JAR。API 编译与模拟测试无法代替真实客户端验收。
 - 上线前用真实玩家检查首次绑定、同设备重连、换浏览器输错密码、撤销免密、离线旧链接、超时踢出以及游戏内权限。核对网页域名、IP 转发、图片能否正常回正和完成后能否移动。

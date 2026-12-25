@@ -19,3 +19,10 @@ waiting-point:
   x: 0
   y: 65
   z: 0
+
+# 仅在代理网络的登录服启用。Velocity 需开启 bungee-plugin-message-channel。
+# target 填代理中注册的服务器名，不填 IP 或端口。延迟范围 0–200 tick。
+transfer:
+  enabled: false
+  target: 'lobby'
+  delay-ticks: 10

@@ -1,10 +1,16 @@
 import dev.nauth.NAuth;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.InputStreamReader;
 import java.net.*;
 import java.net.http.*;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Queue;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.event.player.*;
@@ -12,22 +18,52 @@ import org.mockbukkit.mockbukkit.*;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 public class Smoke {
+    static final class NetworkPlayer extends PlayerMock {
+        int transfers;
+        NetworkPlayer(ServerMock server) { super(server, "WebTester"); }
+
+        @Override public void sendPluginMessage(Plugin plugin, String channel, byte[] data) {
+            super.sendPluginMessage(plugin, channel, data);
+            if (!"BungeeCord".equals(channel)) throw new AssertionError("unexpected channel");
+            try (var input = new DataInputStream(new ByteArrayInputStream(data))) {
+                if (!"Connect".equals(input.readUTF()) || !"hub-2".equals(input.readUTF()) || input.available()!=0)
+                    throw new AssertionError("invalid transfer message");
+            } catch (java.io.IOException error) { throw new AssertionError(error); }
+            if (hasPotionEffect(PotionEffectType.BLINDNESS) || getWalkSpeed()==0)
+                throw new AssertionError("transfer before player restoration");
+            transfers++;
+        }
+    }
     static Object field(Object o, String name) throws Exception {
         var f = (o instanceof NAuth ? NAuth.class : o.getClass()).getDeclaredField(name);
         f.setAccessible(true);
         return f.get(o);
     }
-    @SuppressWarnings("unchecked")
     public static void main(String[] args) throws Exception {
+        runSmoke(false);
+        runSmoke(true);
+    }
+    @SuppressWarnings("unchecked")
+    static void runSmoke(boolean proxy) throws Exception {
         var server = MockBukkit.mock();
         try {
-            var plugin = MockBukkit.load(NAuth.class);
+            NAuth plugin;
+            if (proxy) {
+                var settings = YamlConfiguration.loadConfiguration(new InputStreamReader(
+                        NAuth.class.getResourceAsStream("/config.yml"), StandardCharsets.UTF_8));
+                settings.set("transfer.enabled", true);
+                settings.set("transfer.target", "hub-2");
+                settings.set("transfer.delay-ticks", 8);
+                plugin = MockBukkit.loadWithConfig(NAuth.class, settings);
+            } else {
+                plugin = MockBukkit.load(NAuth.class);
+            }
             for (int i=0; i<100 && !(boolean)field(plugin, "ready"); i++) {
                 Thread.sleep(50);
                 server.getScheduler().performTicks(2);
             }
             if (!(boolean)field(plugin, "ready")) throw new AssertionError("web not started");
-            var p = new PlayerMock(server,"WebTester");
+            var p = new NetworkPlayer(server);
             p.setAddress(new InetSocketAddress("127.0.0.1",25565));
             var world = p.getWorld();
             var back = new Location(world, 19.75, 80.5, 29.25, 65, 12);
@@ -69,6 +105,9 @@ public class Smoke {
             var cmd = new PlayerCommandPreprocessEvent(p,"/op WebTester");
             server.getPluginManager().callEvent(cmd);
             if(!cmd.isCancelled()) throw new AssertionError("command allowed");
+            plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"retry"});
+            server.getScheduler().performTicks(10);
+            if (p.transfers != 0) throw new AssertionError("unauthenticated transfer");
             var http = HttpClient.newHttpClient();
             var origin = "http://127.0.0.1:8790";
             var request = HttpRequest.newBuilder(URI.create(origin+"/api/session"))
@@ -100,6 +139,12 @@ public class Smoke {
             if (!p.canSee(peer) || !peer.canSee(p)) throw new AssertionError("visibility not restored");
             if (p.hasPotionEffect(PotionEffectType.BLINDNESS) || p.getWalkSpeed()!=.31f
                     || p.getFlySpeed()!=.12f || !p.isCollidable()) throw new AssertionError("release cleanup");
+            if (p.transfers != 0) throw new AssertionError("transfer delay ignored");
+            server.getScheduler().performTicks(10);
+            if (p.transfers != (proxy ? 1 : 0)) throw new AssertionError("unexpected transfer count "+p.transfers);
+            plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"retry"});
+            server.getScheduler().performTicks(105);
+            if (p.transfers != (proxy ? 1 : 0)) throw new AssertionError("retry cooldown ignored");
             var walk = new PlayerMoveEvent(p,back.clone(),back.clone().add(1,0,0));
             server.getPluginManager().callEvent(walk);
             if (walk.isCancelled()) throw new AssertionError("still locked after pass");
@@ -116,7 +161,17 @@ public class Smoke {
             if (peer.isOnline()) throw new AssertionError("unsafe waiting area kept in use");
             if (peer.getPotionEffect(PotionEffectType.BLINDNESS).getAmplifier()!=2)
                 throw new AssertionError("previous blindness lost");
-            System.out.println("Smoke OK");
+            if (proxy) {
+                plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"retry"});
+                server.getScheduler().performTicks(10);
+                if (p.transfers != 2) throw new AssertionError("retry not sent");
+                server.getScheduler().performTicks(105);
+                plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"retry"});
+                p.disconnect();
+                server.getScheduler().performTicks(12);
+                if (p.transfers != 2) throw new AssertionError("transfer after quit");
+            }
+            System.out.println("Smoke OK (proxy="+proxy+")");
         } finally { MockBukkit.unmock(); }
     }
 }
