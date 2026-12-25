@@ -1,0 +1,13 @@
+.gradle/
+.local/
+build/
+*.sqlite*
+.idea/
+*.iml
+*.log
+node_modules/
+.env
+.env.*
+!.env.example
+private-puzzles/
+.private-puzzles/

@@ -1,0 +1,21 @@
+# 本地测试默认值。公网请使用独立 HTTPS 域名反代到下方端口。
+public-url: 'http://127.0.0.1:8790'
+bind-host: '127.0.0.1'
+port: 8790
+# Node.js 24，找不到 node 时填写可执行文件绝对路径。
+node: 'node'
+# 使用反向代理时填写直连代理 IP，代理必须覆盖 X-Forwarded-For。
+trusted-proxies: []
+# 防止他人转发登录链接。若使用不同网络的手机或游戏代理，请先阅读 README。
+match-player-ip: true
+timeout-seconds: 180
+remember-days: 30
+# 相对 plugins/nAuth 或使用绝对路径。留空使用 nCaptcha 自带题图。
+private-puzzles: ''
+# 留空时在主世界出生点附近寻找安全位置。管理员可站在石头上使用 /nauth setspawn。
+# 自定义时填写已加载的世界名和玩家脚所在的方块坐标，Y 为地面方块上方一格。
+waiting-point:
+  world: ''
+  x: 0
+  y: 65
+  z: 0

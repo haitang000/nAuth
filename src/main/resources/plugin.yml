@@ -1,0 +1,13 @@
+name: nAuth
+version: '${version}'
+main: dev.nauth.NAuth
+api-version: '1.14'
+description: 网页账号绑定与本地 nCaptcha 验证
+commands:
+  nauth:
+    description: 重新显示登录链接，或撤销所有设备的免密登录
+    usage: /nauth [forget|setspawn]
+permissions:
+  nauth.setspawn:
+    description: 将脚下位置设为网页验证点
+    default: op

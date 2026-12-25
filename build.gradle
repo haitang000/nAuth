@@ -1,0 +1,76 @@
+import java.security.MessageDigest
+plugins { id 'java' }
+version = '1.0.0'
+
+// Pin the oldest API for production, compile independently against the newest as a compatibility check.
+def spigot = { String version, String buildId, String checksum ->
+    def target = file(".local/${version}.jar")
+    def fetch = tasks.register("fetchSpigot" + version.replace('.', '_')) {
+        outputs.file(target)
+        outputs.upToDateWhen { false }
+        doLast {
+            def valid = { target.exists() && MessageDigest.getInstance('SHA-256').digest(target.bytes).encodeHex().toString() == checksum }
+            if (!valid()) {
+                target.parentFile.mkdirs()
+                def url = "https://hub.spigotmc.org/nexus/content/repositories/snapshots/org/spigotmc/spigot-api/${version}-R0.1-SNAPSHOT/spigot-api-${version}-R0.1-${buildId}-shaded.jar"
+                new URI(url).toURL().withInputStream { stream -> target.withOutputStream { it << stream } }
+                if (!valid()) throw new GradleException("Checksum mismatch: ${target}")
+            }
+        }
+    }
+    files(target).builtBy(fetch)
+}
+def oldest = spigot('1.14','20190513.225337-106','c668c15cf067b8beb17868b17d0d188c1142282fa1220ec0166c351956ff9a54')
+def newest = spigot('26.4.1','20261219.231127-2','632a9d35c6d2429e36023c726078a0b496984a9ac557da97b70b89fe9f6f67d6')
+dependencies { compileOnly oldest }
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 8
+    options.compilerArgs += ['-proc:none']
+}
+tasks.register('compileLatest', JavaCompile) {
+    source = sourceSets.main.java
+    classpath = newest
+    destinationDirectory = layout.buildDirectory.dir('latest')
+}
+tasks.register('webBundle', Zip) {
+    from 'web'
+    archiveFileName = 'runtime.zip'
+    destinationDirectory = layout.buildDirectory.dir('bundle')
+}
+def pluginVersion = version
+processResources {
+    filteringCharset = 'UTF-8'
+    inputs.property('pluginVersion', pluginVersion)
+    from tasks.webBundle
+    filesMatching('plugin.yml') { expand(version: pluginVersion) }
+}
+tasks.register('webTest', Exec) {
+    commandLine 'node', '--test', 'test/auth.test.mjs'
+}
+check.dependsOn 'compileLatest', 'webTest'
+
+tasks.register('releaseZip', Zip) {
+    from tasks.jar
+    from 'README.md'
+    from('src/main/resources/config.yml') { rename { 'config.example.yml' } }
+    destinationDirectory = layout.buildDirectory.dir('distributions')
+}
+assemble.dependsOn 'releaseZip'
+
+// Optional integration test. Load the packaged jar, including runtime.zip.
+repositories {
+    mavenCentral()
+    maven { url = 'https://repo.papermc.io/repository/maven-public/' }
+}
+configurations { mock }
+dependencies {
+    mock 'org.mockbukkit.mockbukkit:mockbukkit-v1.21:4.108.0'
+    mock 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+}
+tasks.register('smoke', JavaExec) {
+    dependsOn jar
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    classpath = configurations.mock + files(tasks.jar)
+    mainClass = 'test/Smoke.java'
+}

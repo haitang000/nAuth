@@ -1,0 +1,253 @@
+package dev.nauth;
+
+import net.md_5.bungee.api.chat.ClickEvent;
+import net.md_5.bungee.api.chat.TextComponent;
+import org.bukkit.Location;
+import org.bukkit.command.*;
+import org.bukkit.entity.Player;
+import org.bukkit.event.*;
+import org.bukkit.event.player.*;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
+
+public class NAuth extends JavaPlugin implements Listener {
+    private final SecureRandom random = new SecureRandom();
+    private final Map<UUID, Player> verified = new ConcurrentHashMap<>();
+    private final Map<UUID, Session> pending = new HashMap<>();
+    private WebProcess web;
+    private WaitingArea area;
+    private int maintenance;
+    private String origin;
+    private int timeout;
+    private boolean ready;
+
+    private static final class Session {
+        final Player player;
+        final String token;
+        final long expires;
+        final WaitingArea.Stay stay;
+        Session(Player player, String token, int timeout, WaitingArea.Stay stay) {
+            this.player = player;
+            this.stay = stay;
+            this.token = token;
+            this.expires = System.currentTimeMillis() + timeout * 1000L;
+        }
+    }
+
+    @Override public void onEnable() {
+        area = new WaitingArea(this);
+        getServer().getPluginManager().registerEvents(this, this);
+        getServer().getPluginManager().registerEvents(new Guard(this), this);
+        getServer().getScheduler().runTaskTimer(this, this::tick, 1L, 2L);
+        try {
+            saveDefaultConfig();
+            timeout = getConfig().getInt("timeout-seconds");
+            if (timeout < 30 || timeout > 900) throw new IllegalArgumentException("timeout-seconds 应在 30 到 900 之间");
+            origin = getConfig().getString("public-url", "").trim().replaceAll("/+$", "");
+            web = new WebProcess(this, origin);
+            getLogger().info("正在启动本地验证服务…");
+        } catch (Exception e) {
+            getLogger().log(Level.SEVERE, "验证服务无法启动，暂停新玩家登录。请检查 Node.js 和配置并重启。", e);
+        }
+        for (Player player : new ArrayList<>(getServer().getOnlinePlayers())) player.kickPlayer("验证服务正在重启，请重新连接");
+    }
+
+    @Override public void onDisable() {
+        ready = false;
+        for (Session s : new ArrayList<>(pending.values())) reject(s, "验证服务已关闭");
+        if (web != null) web.close();
+        pending.clear();
+        verified.clear();
+    }
+
+    boolean locked(Player player) { return verified.get(player.getUniqueId()) != player; }
+
+    boolean allowsTeleport(PlayerTeleportEvent e) { return area.allows(e); }
+
+    Location anchor(Player player) {
+        Session s = pending.get(player.getUniqueId());
+        return s != null && s.player == player ? s.stay.anchor : null;
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void login(PlayerLoginEvent e) {
+        if (!ready || !web.alive()) e.disallow(PlayerLoginEvent.Result.KICK_OTHER, "验证服务尚未就绪，请稍后重试");
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void join(PlayerJoinEvent e) {
+        Player p = e.getPlayer();
+        if (!ready || !web.alive() || p.getAddress() == null) {
+            p.kickPlayer("验证服务暂不可用");
+            return;
+        }
+        UUID uuid = p.getUniqueId();
+        verified.remove(uuid);
+        byte[] nonce = new byte[32];
+        random.nextBytes(nonce);
+        Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
+        Session old = pending.get(uuid);
+        if (old != null) reject(old, "连接已更新");
+        Session s;
+        try {
+            Location point = area.point();
+            if (point == null) {
+                getLogger().severe("验证点不安全或世界未加载，请检查 waiting-point，确保完整方块上有两格空气。");
+                p.kickPlayer("验证点不可用，请联系服主");
+                return;
+            }
+            s = new Session(p, encoder.encodeToString(nonce), timeout, area.new Stay(p, point));
+            pending.put(uuid, s);
+            p.closeInventory();
+            // Keep overlapping players out of each other's client-side collision simulation.
+            for (Session other : new ArrayList<>(pending.values())) {
+                if (other == s) continue;
+                p.hidePlayer(this, other.player);
+                other.player.hidePlayer(this, p);
+            }
+            if (!s.stay.enter()) {
+                reject(s, "无法进入验证点，请联系服主");
+                return;
+            }
+        } catch (RuntimeException ex) {
+            getLogger().log(Level.SEVERE, "准备验证点失败", ex);
+            Session failed = pending.get(uuid);
+            if (failed != null) reject(failed, "无法进入验证点，请联系服主");
+            else p.kickPlayer("无法进入验证点，请联系服主");
+            return;
+        }
+        if (pending.get(uuid) != s) return;
+        web.send("OPEN " + s.token + " " + uuid + " " + encoder.encodeToString(p.getName().getBytes(StandardCharsets.UTF_8))
+                + " " + s.expires + " " + p.getAddress().getAddress().getHostAddress());
+        p.sendMessage("§a[nAuth] §f请在 " + timeout + " 秒内完成网页验证。请勿转发链接。");
+        prompt(s);
+    }
+
+    private void prompt(Session s) {
+        String url = origin + "/#" + s.token;
+        try {
+            ChatLink.show(s.player, url);
+        } catch (LinkageError | UnsupportedOperationException unsupported) {
+            s.player.sendMessage(url);
+        }
+        s.player.sendMessage("§7输入 /nauth 可重新显示链接");
+    }
+
+    // Load the Spigot chat classes only when available on the server.
+    private static final class ChatLink {
+        static void show(Player player, String url) {
+            TextComponent link = new TextComponent("【点击打开登录网页】");
+            link.setBold(true);
+            link.setColor(net.md_5.bungee.api.ChatColor.AQUA);
+            link.setUnderlined(true);
+            link.setClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url));
+            player.spigot().sendMessage(link);
+        }
+    }
+
+    @EventHandler public void quit(PlayerQuitEvent e) {
+        Player p = e.getPlayer();
+        UUID uuid = p.getUniqueId();
+        if (verified.get(uuid) == p) verified.remove(uuid);
+        Session s = pending.get(uuid);
+        if (s != null && s.player == p) finish(s, false);
+    }
+
+    private boolean finish(Session s, boolean success) {
+        if (!pending.remove(s.player.getUniqueId(), s)) return false;
+        boolean restored = false;
+        try {
+            restored = s.stay.leave();
+        } catch (RuntimeException ex) {
+            getLogger().log(Level.SEVERE, "恢复验证前状态失败", ex);
+        }
+        for (Session other : new ArrayList<>(pending.values())) {
+            other.player.showPlayer(this, s.player);
+            if (s.player.isOnline()) s.player.showPlayer(this, other.player);
+        }
+        if (success && restored && s.player.isOnline()) return true;
+        if (web != null) web.send("CLOSE " + s.token);
+        return false;
+    }
+
+    private void reject(Session s, String reason) {
+        finish(s, false);
+        s.player.kickPlayer(reason);
+    }
+
+    private void tick() {
+        if (web == null) return;
+        if (!web.alive()) {
+            ready = false;
+            web.close();
+            web = null;
+            getLogger().severe("验证进程退出，暂停新玩家登录。请检查日志和配置并重启。");
+            for (Session s : new ArrayList<>(pending.values())) reject(s, "验证服务暂不可用");
+            pending.clear();
+            return;
+        }
+        String line;
+        while ((line = web.poll()) != null) {
+            if (line.equals("READY")) {
+                ready = true;
+                getLogger().info("验证网页已就绪 " + origin);
+                continue;
+            }
+            String[] msg = line.split(" ");
+            if (msg.length != 3) continue;
+            UUID uuid = UUID.fromString(msg[1]);
+            if (msg[0].equals("FORGOT")) {
+                Player p = verified.get(uuid);
+                if (p != null) p.sendMessage("§a[nAuth] 已撤销所有浏览器的免密登录。");
+                continue;
+            }
+            Session s = pending.get(uuid);
+            if (s == null || !s.token.equals(msg[2]) || !s.player.isOnline()
+                    || s.expires <= System.currentTimeMillis() || getServer().getPlayer(uuid) != s.player) continue;
+            if (msg[0].equals("CHECK")) web.send("COMMIT " + s.token);
+            if (msg[0].equals("PASS")) {
+                if (!finish(s, true)) {
+                    s.player.kickPlayer("无法返回原位置，请联系服主检查原世界和传送限制");
+                    continue;
+                }
+                verified.put(uuid, s.player);
+                web.send("ACK " + s.token);
+                s.player.sendMessage("§a[nAuth] 验证成功，欢迎进入游戏！");
+            }
+        }
+        long now = System.currentTimeMillis();
+        boolean checkPoint = ++maintenance % 5 == 0;
+        for (Session s : new ArrayList<>(pending.values())) {
+            if (s.expires <= now) {
+                reject(s, "网页验证超时，请重新连接");
+            } else if (checkPoint) {
+                if (!WaitingArea.safe(s.stay.anchor)) reject(s, "验证点已发生变化，请重新连接");
+                else s.stay.blind();
+            }
+        }
+    }
+
+    @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (!(sender instanceof Player)) {
+            sender.sendMessage(ready ? "nAuth 运行中，待验证人数 " + pending.size() : "nAuth 未就绪");
+            return true;
+        }
+        Player p = (Player) sender;
+        Session s = pending.get(p.getUniqueId());
+        if (s != null && s.player == p) prompt(s);
+        else if (!locked(p) && args.length == 1 && "setspawn".equalsIgnoreCase(args[0])) {
+            if (p.hasPermission("nauth.setspawn")) area.setPoint(p);
+            else p.sendMessage("§c你没有设置验证点的权限。");
+        }
+        else if (!locked(p) && args.length == 1 && "forget".equalsIgnoreCase(args[0])) {
+            if (ready) web.send("FORGET " + p.getUniqueId());
+            else p.sendMessage("§c验证服务不可用");
+        } else p.sendMessage("§a[nAuth] 已登录。使用 /nauth forget 撤销所有浏览器的免密登录。");
+        return true;
+    }
+}

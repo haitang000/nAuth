@@ -1,0 +1,238 @@
+'use strict';
+const $ = selector => document.querySelector(selector);
+const ticket = location.hash.slice(1);
+history.replaceState(null, '', '/');
+const form = $('form');
+const verification = $('#verification');
+const captchaBox = $('#captcha');
+const back = $('#switch');
+const clock = $('time');
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const ease = 'cubic-bezier(.22,.76,.24,1)';
+let timer, widget, done = false;
+const loadingPage = $('#loading');
+let current = loadingPage;
+let endTransition;
+
+// The deck's natural height takes over when the transition ends. Leave the
+// live form and captcha intact, including focus, password manager and dialog state.
+function resize(box, before, after) {
+  if (motion.matches || !box.animate || Math.abs(before - after) < 0.5) return;
+  box.getAnimations().forEach(animation => animation.cancel());
+  box.animate([{ height: before + 'px' }, { height: after + 'px' }], { duration: 290, easing: ease });
+}
+
+function slide(next) {
+  if (next === current) return;
+  // A quick back/next click may reuse the outgoing panel before its animation ends.
+  endTransition?.();
+  const old = current;
+  current = next;
+  const deck = next.parentElement;
+  const before = deck.getBoundingClientRect().height;
+  old.inert = true;
+  old.classList.add('leaving');
+  next.hidden = next.inert = false;
+  const cleanup = () => {
+    if (endTransition !== cleanup) return;
+    old.hidden = true;
+    old.classList.remove('leaving');
+    endTransition = null;
+  };
+  endTransition = cleanup;
+  if (motion.matches || !next.animate) return cleanup();
+  old.getAnimations().forEach(animation => animation.cancel());
+  next.getAnimations().forEach(animation => animation.cancel());
+  resize(deck, before, next.getBoundingClientRect().height);
+  const out = old.animate([
+    { transform: 'translateX(0)', opacity: 1 },
+    { transform: 'translateX(-65%)', opacity: 0 }
+  ], { duration: 190, easing: 'cubic-bezier(.4,0,.6,1)' });
+  out.finished.then(cleanup, cleanup);
+  next.animate([
+    { transform: 'translateX(80%)', opacity: 0 },
+    { transform: 'translateX(0)', opacity: 1 }
+  ], { duration: 260, delay: 55, fill: 'backwards', easing: ease });
+}
+
+const heights = new WeakMap();
+const observer = new ResizeObserver(entries => {
+  for (const { target } of entries) {
+    const box = target.parentElement;
+    const height = target.getBoundingClientRect().height;
+    const previous = heights.get(target);
+    if (previous !== undefined && current.contains(target) && !done) {
+      const before = box.getAnimations().length ? box.getBoundingClientRect().height : previous;
+      resize(box, before, height);
+    }
+    if (current.contains(target)) heights.set(target, height);
+    else heights.delete(target);
+  }
+});
+document.querySelectorAll('.feedback > *').forEach(element => observer.observe(element));
+
+async function api(path, data = {}, signal) {
+  const response = await fetch('/api/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticket, ...data }), signal: signal ?? AbortSignal.timeout(15000)
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    const error = new Error(result.error || '请求失败，请稍后重试。');
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+// Run the request in parallel with the pixel wave. Only the visual transition
+// waits for a minimum duration, never the server's authorization.
+async function withLoader(message, path, data) {
+  const started = performance.now();
+  $('#loadingMessage').textContent = message;
+  clock.hidden = true;
+  slide(loadingPage);
+  try {
+    const result = await api(path, data);
+    if (path === 'login') clearInterval(timer);
+    return result;
+  } finally {
+    const left = (path === 'session' ? 440 : 640) - (performance.now() - started);
+    if (!done && left > 0 && !motion.matches) await new Promise(resolve => setTimeout(resolve, left));
+  }
+}
+
+function finish(title, message, success = false) {
+  if (done) return;
+  done = true;
+  clearInterval(timer);
+  observer.disconnect();
+  clock.hidden = true;
+  const result = $('#result');
+  result.classList.toggle('success', success);
+  $('#result h1').textContent = title;
+  $('#result p').textContent = message;
+  slide(result);
+  widget?.destroy();
+  form.reset();
+  result.focus({ preventScroll: true });
+}
+
+async function start() {
+  if (!/^[\w-]{43}$/.test(ticket)) {
+    finish('请从游戏中打开', '进入服务器后，点击聊天栏里的登录链接。输入 /nauth 可以重新显示链接。');
+    return;
+  }
+  const started = Date.now();
+  const { player, action, remaining, username, days } = await withLoader('正在连接游戏服务器…', 'session');
+  const bind = action === 'bind';
+  const end = started + remaining;
+  const updateClock = () => {
+    const secs = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    clock.textContent = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+    if (!secs) finish('验证已超时', '请重新连接游戏服务器，获取新的登录链接。');
+  };
+  $('#credentials h1').textContent = bind ? '创建并绑定账号' : '密码登录';
+  $('#message').textContent = bind ? '为游戏角色 ' + player + ' 创建独立的登录账号。' : '验证后即可用 ' + player + ' 进入游戏。';
+  if (bind) {
+    $('#password').autocomplete = 'new-password';
+    $('#confirmRow').hidden = false;
+    $('#confirm').required = true;
+  }
+  for (const hint of document.querySelectorAll('.remember span')) {
+    hint.textContent = '在这台设备上记住我 ' + days + ' 天';
+  }
+  $('#verifyMessage').textContent = bind
+    ? '通过后会自动绑定角色 ' + player + ' 并登录。'
+    : '通过后会自动以 ' + player + ' 的身份进入游戏。';
+  let useDevice = Boolean(username);
+  let submitting = false;
+  if (useDevice) $('#username').value = username;
+
+  function showCredentials(message = '') {
+    if (useDevice) $('#remember').checked = $('#deviceRemember input').checked;
+    useDevice = false;
+    widget.reset();
+    $('#error').textContent = message;
+    slide(form);
+    const focus = bind || !$('#username').value ? $('#username') : $('#password');
+    focus.focus({ preventScroll: true });
+  }
+
+  function showVerification() {
+    $('#device b').textContent = $('#username').value;
+    $('#deviceRemember').hidden = !useDevice;
+    back.textContent = useDevice ? '使用密码登录' : '返回修改';
+    $('#verifyError').textContent = '';
+    slide(verification);
+    $('#verifyHeading').focus({ preventScroll: true });
+  }
+
+  // Start once on entry. Cancellation and failed submissions leave manual retry available.
+  function startVerification() {
+    showVerification();
+    void widget.verify().catch(error => {
+      if (error.name !== 'AbortError' && error.status === 410 && current === verification) {
+        finish('链接已失效', error.message);
+      }
+    });
+  }
+
+  // Only nCaptcha's success event can initiate the final server-side login.
+  async function login(token) {
+    if (done || submitting || current !== verification || !token) return;
+    submitting = true;
+    $('#verifyError').textContent = '';
+    try {
+      const credentials = useDevice ? { useDevice: true } :
+        { username: $('#username').value, password: $('#password').value };
+      const remember = $(useDevice ? '#deviceRemember input' : '#remember').checked;
+      await withLoader(bind ? '正在绑定并登录…' : '正在登录…', 'login', { ...credentials, token, remember });
+      finish(bind ? '账号已绑定' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
+    } catch (error) {
+      if (done) return;
+      if (error.status === 410) return finish('链接已失效', error.message);
+      clock.hidden = false;
+      if ([400, 401, 409].includes(error.status)) {
+        if (error.status === 401) $('#password').value = '';
+        showCredentials(error.message);
+      } else {
+        widget.reset();
+        showVerification();
+        $('#verifyError').textContent = error.status ? error.message : '连接失败，请检查网络后重新验证。';
+      }
+    } finally {
+      submitting = false;
+    }
+  }
+
+  widget = Captcha.render(captchaBox, {
+    form, action, prewarm: false,
+    intent: async signal => (await api('intent', {}, signal)).intent,
+    onSuccess: login,
+    onStateChange(state) {
+      if (state === 'loading') $('#verifyError').textContent = '';
+    }
+  });
+  back.onclick = () => {
+    if (!done && !submitting && current === verification) showCredentials();
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (done || submitting || current !== form) return;
+    $('#error').textContent = '';
+    if (bind && $('#confirm').value !== $('#password').value) {
+      $('#error').textContent = '两次输入的密码不一致。';
+      $('#confirm').focus();
+      return;
+    }
+    startVerification();
+  };
+  if (useDevice) startVerification();
+  else slide(form);
+  clock.hidden = false;
+  timer = setInterval(updateClock, 1000);
+  updateClock();
+}
+
+start().catch(error => finish('暂时无法验证', error.status ? error.message : '请检查网络，然后在游戏中输入 /nauth 重新打开链接。'));

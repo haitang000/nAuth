@@ -1,0 +1,97 @@
+# nAuth
+
+Bukkit 系列单服登录插件。玩家从游戏里的私聊链接打开系统浏览器，网页完成后自动回到可操作状态。无需客户端模组。服务端无法强制弹出原版客户端内嵌浏览器。
+
+## 安装与本机试用
+
+1. 在 Minecraft 服务端所在机器安装 **Node.js 24**，确认启动 Minecraft 的系统用户可以运行 `node --version`。若使用面板或容器，请在同一容器内提供 Node.js 和启动子进程的权限。Java 版本按游戏服务端要求选择。
+2. 停服，把 `build/libs/nAuth-1.0.0.jar` 放到服务端 `plugins/`。先在测试服停用其他登录插件，避免重复拦截。启动一次，插件会生成 `plugins/nAuth/config.yml` 并启动本地 Node.js 子进程。无需 npm install、独立 nCaptcha 服务、SQLite 驱动或云端密钥。
+3. 看到控制台提示“验证网页已就绪”后，用同一台电脑上的 Minecraft 客户端连接 `127.0.0.1`，点击聊天栏的登录链接。输入账号和密码，首次绑定时再确认密码。点击“下一步”会直接弹出图片验证。**默认 127.0.0.1 仅供同机测试。远程玩家需要下方的公网配置。**
+4. 已记住账号的浏览器打开链接后会直接弹出图片验证。完成一轮图片回正后，页面自动提交并显示像素加载动画，收到服务器放行确认后显示成功。若取消弹窗，可点击“我不是机器人”重试，或点击“使用密码登录”切回第一步。公共电脑请取消“记住我”。浏览器刷新后请在游戏中用 `/nauth` 重新打开链接。
+
+首次绑定写入 SQLite 的时机是人机验证通过、游戏主线程确认当前连接仍有效之后。每个 UUID 对应一个独立的 nAuth 账号，账号和游戏角色名分别忽略大小写查重。用户名限 3–32 位英文字母、数字和下划线，密码长度 10–128。请使用独立密码。
+
+## 设置游戏内验证点
+
+默认在主世界出生点水平 8 格范围内选择一个安全落脚点，不修改地形。**推荐用 OP 登录后，站在准备好的石头平台上执行 `/nauth setspawn`**，将该位置保存为固定验证点。新连接立即使用新位置，已在验证的玩家继续留在原验证点。
+
+也可以在 `plugins/nAuth/config.yml` 里手动指定，保存后重启。旧版配置可直接补上下面这段。世界必须已经加载，`y` 是玩家脚部坐标。例如脚下石头在 Y=64，验证点就填 65。世界名留空时恢复自动选点。
+
+```yaml
+waiting-point:
+  world: 'world'
+  x: 0
+  y: 65
+  z: 0
+```
+
+- 选择世界边界内的完整方块，推荐石头、玻璃或木板，正上方保留两格空气。插件用保守的材质列表检查地面，半砖、楼梯、地毯、雪层和水均不可用。建议保护该位置，避免其他玩家在验证期间拆改。固定点失效或自动选点失败时将拒绝本次登录，修复配置或地面后可重新连接。
+- 登录时会离开载具，传送到方块中心，施加失明效果，临时将步行和飞行速度设为零，并拦截位移、击退和外部传送。允许转头。等待中的玩家彼此隐藏。插件不循环传送玩家，也不改动服务端的数据包速率限制。Bukkit 本身仍会对[被取消的移动事件](https://hub.spigotmc.org/javadocs/bukkit/org/bukkit/event/player/PlayerMoveEvent.html)进行位置纠正。
+- 完成验证后恢复原位置、朝向、步行和飞行速度、碰撞设置及原有失明效果。中途断线、超时或验证服务退出时也会清理临时状态。验证前的返回位置随 Bukkit 玩家数据保存，若断线时无法传回，重连后继续使用原记录。原世界需保持加载，传送限制插件应允许 nAuth 的两次传送。
+
+## 公网部署
+
+使用独立域名，将 DNS 指向反代服务器，准备有效 HTTPS 证书。下面假设反代与游戏服务端在同一台机器，玩家直连该反代。修改 `plugins/nAuth/config.yml` 后重启 Minecraft 服务端。
+
+```yaml
+public-url: 'https://login.example.com'
+bind-host: '127.0.0.1'
+port: 8790
+node: 'node'
+trusted-proxies: ['127.0.0.1']
+match-player-ip: true
+timeout-seconds: 180
+remember-days: 30
+private-puzzles: ''
+```
+
+- `public-url` 填浏览器实际访问的 HTTPS 来源，使用小写域名，不带子路径、查询参数或片段。需要非标准端口时在域名后带上端口。网页、验证码及 API 共用此来源。
+- `node` 可填写绝对路径，如 `'C:\Program Files\nodejs\node.exe'` 或 `'/usr/bin/node'`。无需增加命令行参数。
+- `trusted-proxies` 仅列出直接连接 nAuth 的可信反代 IP。保持 8790 仅限反代访问，公网只开放 HTTPS 与游戏端口。代理必须覆盖访客自带的 X-Forwarded-For。如另有 CDN，先在反代安全地还原客户端地址。
+- `match-player-ip` 默认开启，游戏和网页必须来自同一地址。Velocity/BungeeCord 需正确转发玩家地址和 UUID，防火墙应禁止绕过代理直连后端。双栈网络可能让游戏走 IPv4、网页走 IPv6。确需跨网络验证时可设为 false，此时更需防范转发登录链接诱导他人放行。nCaptcha 始终绑定浏览器 IP。
+- `timeout-seconds` 支持 30–900 秒。`remember-days` 支持 1–365 天，每次成功选择记住设备后更新期限，每个账号最多保留 10 个设备凭据。
+- `private-puzzles` 留空时使用 nCaptcha 自带的 10 张演示题图。正式服建议填写 `'private-puzzles'` 并在 `plugins/nAuth/private-puzzles/` 放置至少 32 张内容不同的私有 PNG，建议 256×256，有明确上下方向。也可填写绝对目录。不要放进公开站点或 runtime 目录。指定私有题库后若不满足检查，服务会拒绝启动。
+
+Nginx 示例，替换域名和证书路径。反代须保留 Host，禁止缓存接口响应或记录请求正文。
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name login.example.com;
+    ssl_certificate     /etc/letsencrypt/live/login.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/login.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8790;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_cache off;
+    }
+}
+```
+
+## 操作与维护
+
+| 命令 | 行为 |
+| --- | --- |
+| 玩家 `/nauth` | 重新显示当前连接的链接，不延长有效期 |
+| 已验证玩家 `/nauth forget` | 撤销该账号全部浏览器的免密凭据，当前连接继续有效 |
+| 已验证管理员 `/nauth setspawn` | 设定固定验证点，需要 `nauth.setspawn` 权限，默认 OP 拥有 |
+| 控制台 `nauth` | 显示服务状态和等待验证人数 |
+
+- 待验证玩家会受到 Bukkit 事件限制，覆盖移动、传送、聊天、命令、背包、方块、物品交互和伤害等。其他插件的登录奖励、代理端命令、自定义数据包或直接执行的操作仍需单独检查。请在实际插件组合上验收。当前版本面向普通 Bukkit/Spigot/Paper 单服，不支持 Folia 和跨服共享会话。
+- **离线服首次绑定有抢注风险。** 人机验证不能证明玩家拥有某个正版角色。已有离线服上线前应限制首批进服名单并核验原玩家，尤其是管理员。不要直接沿用未核验的离线 OP 权限。切换在线模式或代理 UUID 规则前请先规划数据迁移。当前版本不提供自助找回密码。
+- 数据位于 `plugins/nAuth/nauth.sqlite`。备份前正常停服，备份整个数据目录并限制读取权限。SQLite 使用 WAL，勿在运行中仅复制主文件。升级前备份，替换 JAR 后重启，`runtime/` 内容由插件重写。请勿热重载。
+- 插件启动失败或验证进程退出时会拒绝新登录。若日志提示进程退出，检查 Node.js 版本、端口占用、数据目录权限、私有题库和配置，再重启。请确认插件本身在插件列表中已启用，卸载或禁用插件后它无法保护服务器。
+- 游戏和 Node.js 通过子进程标准输入输出通信。登录链接使用一次性随机片段，页面读取后清除。不要转发链接、公开客户端日志或保存请求正文。设备凭据为随机 HttpOnly、SameSite=Strict Cookie，HTTPS 下启用 Secure，SQLite 仅存摘要。密码使用独立盐和 scrypt，参数为 N=65536、r=8、p=2，参考 [OWASP 密码存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt)。
+- 集成本地 nCaptcha 0.2.0 运行文件，位于 `web/ncaptcha/`，保留 [Apache 2.0 许可](web/ncaptcha/LICENSE)。严格模式启用图片挑战和服务端意图绑定，关闭外部 IP 信誉查询。题目与会话状态保存在进程内存中，重启失效。登录失败达到 5 次需重连，账号和来源另有限流。每次认证都要用新令牌。
+
+## 构建与验收
+
+使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。产物为 `build/libs/nAuth-1.0.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。
+
+- 默认构建用 Spigot 1.14 编译，再以 26.4.1 API 交叉编译，执行 `node --test test/auth.test.mjs`。另做过 1.16.5、1.18.2、1.20.6、1.21.11 和 26.1.2 API 编译检查。
+- 可选 `./gradlew.bat smoke` 使用 JDK 21、MockBukkit 和 Paper 1.21.11 API 加载实际 JAR，需本机 8790 端口空闲。检查进程启动、会话建立、命令拦截、半砖起点、验证点安全、移动与转头、致盲、多人碰撞隔离、断线重连和模拟放行后的状态恢复。
+- 自动化测试覆盖严格模式的 nCaptcha 验证意图、PoW 发题和伪造令牌拒绝。成功流程在隔离测试中省略人工挑战，使用 nCaptcha 自身的令牌签发和消费逻辑。测试代码不进 JAR。API 编译与模拟测试无法代替真实客户端验收。
+- 上线前用真实玩家检查首次绑定、同设备重连、换浏览器输错密码、撤销免密、离线旧链接、超时踢出以及游戏内权限。核对网页域名、IP 转发、图片能否正常回正和完成后能否移动。

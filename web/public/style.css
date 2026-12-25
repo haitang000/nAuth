@@ -1,0 +1,104 @@
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  margin: 0; display: grid; place-items: center; min-height: 100vh; min-height: 100svh;
+  grid-template-columns: minmax(0,1fr);
+  padding: 28px 16px; color: #15362f; background: #31665c url(/valley.svg) center / cover fixed;
+  font: 15px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+}
+main {
+  --top: 30px; --side: 34px; --panel-radius: 4px; --control-radius: 2px; position: relative;
+  width: min(100%, 422px); min-width: 0; padding: var(--top) var(--side) 24px; background: #fcfdf9;
+  border: 1px solid white; border-radius: var(--panel-radius); box-shadow: 0 12px 36px #052d3438, 0 3px 0 #052d3426;
+}
+.deck { position: relative; overflow: hidden; overflow: clip; margin-inline: -8px }
+.panel { display: flow-root; padding-inline: 8px; width: 100% }
+.panel.leaving { position: absolute; inset: 0 0 auto; pointer-events: none }
+#loading { text-align: center; padding-block: 38px 22px }
+#loading p { margin-top: 16px; font-size: 14px }
+#result { outline: none }
+#result svg { display: none; color: #19805d; margin: 6px auto 0 }
+#result.success { text-align: center; padding-bottom: 8px }
+#result.success svg { display: block }
+#result.success h1 { margin-top: 14px }
+
+/* Each tile is an 8 × 8 pixel grass block. */
+.pixels { --px: 3px; display: inline-flex; gap: calc(2 * var(--px)); vertical-align: middle }
+.pixels i {
+  display: block; position: relative; width: calc(8 * var(--px)); aspect-ratio: 1;
+  background: linear-gradient(#9bd956 25%, #56a146 25% 37.5%, #b77944 37.5% 87.5%, #784a34 87.5%);
+  animation: hop 840ms steps(4, end) infinite;
+}
+.pixels i::before, .pixels i::after {
+  content: ""; position: absolute; left: 12.5%; top: 37.5%; width: 25%; height: 12.5%;
+  background: #56a146; box-shadow: calc(4 * var(--px)) 0 #56a146, calc(3 * var(--px)) calc(-2 * var(--px)) #76ba45;
+}
+.pixels i::after {
+  top: 62.5%; width: 12.5%; background: #d59a59;
+  box-shadow: calc(2 * var(--px)) var(--px) #895332, calc(5 * var(--px)) 0 #925d39;
+}
+.pixels i:nth-child(2) { animation-delay: 110ms }
+.pixels i:nth-child(3) { animation-delay: 220ms }
+@keyframes hop {
+  0%, 48%, 100% { transform: translateY(0) }
+  24% { transform: translateY(-50%) }
+}
+#device, .remember { display: flex; align-items: center; gap: 9px }
+time {
+  position: absolute; z-index: 1; top: calc(var(--top) + 2px); right: var(--side);
+  padding: 3px 10px; border-radius: var(--control-radius); background: #e5f3ee; color: #18604d; font: bold 14px/1.6 monospace;
+}
+h1 { font-size: 26px; line-height: 1.3; margin: 0 0 6px; letter-spacing: -.4px }
+form h1, #verifyHeading { padding-inline-end: 74px; text-wrap: balance; outline: none }
+p { margin: 0; color: #516861; overflow-wrap: anywhere }
+fieldset { margin: 21px 0 0; padding: 0; min-width: 0; border: 0 }
+label { display: block; font-size: 14px; font-weight: 600 }
+button, input { font: inherit; color: inherit }
+input:not([type=checkbox]) {
+  display: block; width: 100%; padding: 10px 13px; border: 1px solid #ccd9d0;
+  border-radius: var(--control-radius); margin: 6px 0 14px; background: white; font-size: 16px;
+}
+input::placeholder { color: #82918d; font-size: 14px }
+:focus-visible { outline: 3px solid #58b99d88; outline-offset: 2px }
+.remember { font-size: 13px; font-weight: 400; color: #4c6059; cursor: pointer; margin: 1px 0 18px }
+input[type=checkbox] { accent-color: #116850; width: 16px; height: 16px; margin: 0 }
+#device { justify-content: space-between; padding: 12px 14px; background: #eff5ed; border-radius: var(--control-radius); margin: 21px 0 15px; overflow-wrap: anywhere }
+button {
+  cursor: pointer; border: 0; color: #116850; background: none; flex-shrink: 0; padding: 0; font-size: 13px;
+  transition: transform 140ms cubic-bezier(.23,1,.32,1), background-color 160ms ease;
+}
+button:enabled:active { transform: scale(.975) }
+.feedback { overflow: clip; overflow-clip-margin: 5px }
+#challenge { display: grid; grid-template-columns: minmax(0, 1fr); padding-block: 7px }
+#captcha {
+  justify-self: center; max-width: 100%;
+  --captcha-accent: #137559;
+  --captcha-radius: var(--control-radius);
+  --captcha-button-radius: var(--control-radius);
+  --captcha-dialog-radius: var(--panel-radius);
+  min-height: 48px;
+}
+#error, #verifyError { color: #ab3021; font-size: 14px }
+#error:not(:empty) { padding-bottom: 14px }
+#verifyError:not(:empty) { padding-top: 12px }
+button[type=submit] {
+  display: flex; justify-content: center; align-items: center; gap: 12px;
+  width: 100%; font-size: 16px; font-weight: 600; padding: 12px; border-radius: var(--control-radius);
+  background: #12654e; color: white; box-shadow: inset 0 -3px #064b3c;
+}
+button[type=submit] span { font: 20px/1 system-ui, sans-serif }
+button:disabled { cursor: wait }
+@media (hover: hover) and (pointer: fine) {
+  button[type=submit]:enabled:hover { background: #0c5744 }
+  #switch:hover { text-decoration: underline }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pixels i { animation: none }
+  button:enabled:active { transform: none }
+}
+footer { margin-top: 22px; border-top: 1px solid #e1e8e2; padding-top: 16px; font-size: 12px; text-align: center; color: #60726b }
+@media (max-width: 480px) {
+  body { padding: 14px; background-position: 24% center }
+  main { --top: 24px; --side: 21px; padding-bottom: 20px }
+  h1 { font-size: clamp(20px, 6vw, 24px) }
+}
