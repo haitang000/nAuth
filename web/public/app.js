@@ -102,6 +102,33 @@ async function withLoader(message, path, data) {
   }
 }
 
+function drawCheckmark() {
+  const icon = $('#result svg');
+  const rows = [
+    '.........##',
+    '........###',
+    '.......###.',
+    '.#....###..',
+    '###..###...',
+    '.######....',
+    '..####.....',
+    '...##......'
+  ];
+  // Sweep left to right, staggering the individual tiles within each column.
+  for (let x = 0; x < rows[0].length; x++) {
+    for (let y = 0; y < rows.length; y++) {
+      if (rows[y][x] !== '#') continue;
+      const pixel = document.createElementNS(icon.namespaceURI, 'rect');
+      pixel.setAttribute('x', x);
+      pixel.setAttribute('y', y);
+      pixel.setAttribute('width', 1);
+      pixel.setAttribute('height', 1);
+      pixel.style.animationDelay = (190 + icon.childElementCount * 20) + 'ms';
+      icon.append(pixel);
+    }
+  }
+}
+
 function finish(title, message, success = false) {
   if (done) return;
   done = true;
@@ -109,6 +136,7 @@ function finish(title, message, success = false) {
   observer.disconnect();
   clock.hidden = true;
   const result = $('#result');
+  if (success) drawCheckmark();
   result.classList.toggle('success', success);
   $('#result h1').textContent = title;
   $('#result p').textContent = message;
@@ -124,7 +152,7 @@ async function start() {
     return;
   }
   const started = Date.now();
-  const { player, action, remaining, username, days } = await withLoader('正在连接游戏服务器…', 'session');
+  const { player, action, remaining, remembered, days } = await withLoader('正在连接游戏服务器…', 'session');
   const bind = action === 'bind';
   const end = started + remaining;
   const updateClock = () => {
@@ -132,8 +160,8 @@ async function start() {
     clock.textContent = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
     if (!secs) finish('验证已超时', '请重新连接游戏服务器，获取新的登录链接。');
   };
-  $('#credentials h1').textContent = bind ? '创建并绑定账号' : '密码登录';
-  $('#message').textContent = bind ? '为游戏角色 ' + player + ' 创建独立的登录账号。' : '验证后即可用 ' + player + ' 进入游戏。';
+  $('#credentials h1').textContent = bind ? '设置密码' : '密码登录';
+  $('#message').textContent = bind ? '首次进入服务器，请为 ' + player + ' 设置密码。' : '请输入 ' + player + ' 的密码。';
   if (bind) {
     $('#password').autocomplete = 'new-password';
     $('#confirmRow').hidden = false;
@@ -143,11 +171,10 @@ async function start() {
     hint.textContent = '在这台设备上记住我 ' + days + ' 天';
   }
   $('#verifyMessage').textContent = bind
-    ? '通过后会自动绑定角色 ' + player + ' 并登录。'
+    ? '通过后会自动注册并登录。'
     : '通过后会自动以 ' + player + ' 的身份进入游戏。';
-  let useDevice = Boolean(username);
+  let useDevice = remembered;
   let submitting = false;
-  if (useDevice) $('#username').value = username;
 
   function showCredentials(message = '') {
     if (useDevice) $('#remember').checked = $('#deviceRemember input').checked;
@@ -155,12 +182,11 @@ async function start() {
     widget.reset();
     $('#error').textContent = message;
     slide(form);
-    const focus = bind || !$('#username').value ? $('#username') : $('#password');
-    focus.focus({ preventScroll: true });
+    $('#password').focus({ preventScroll: true });
   }
 
   function showVerification() {
-    $('#device b').textContent = $('#username').value;
+    $('#device b').textContent = player;
     $('#deviceRemember').hidden = !useDevice;
     back.textContent = useDevice ? '使用密码登录' : '返回修改';
     $('#verifyError').textContent = '';
@@ -184,11 +210,10 @@ async function start() {
     submitting = true;
     $('#verifyError').textContent = '';
     try {
-      const credentials = useDevice ? { useDevice: true } :
-        { username: $('#username').value, password: $('#password').value };
+      const credentials = useDevice ? { useDevice: true } : { password: $('#password').value };
       const remember = $(useDevice ? '#deviceRemember input' : '#remember').checked;
-      await withLoader(bind ? '正在绑定并登录…' : '正在登录…', 'login', { ...credentials, token, remember });
-      finish(bind ? '账号已绑定' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
+      await withLoader(bind ? '正在注册并登录…' : '正在登录…', 'login', { ...credentials, token, remember });
+      finish(bind ? '注册成功' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
     } catch (error) {
       if (done) return;
       if (error.status === 410) return finish('链接已失效', error.message);

@@ -7,11 +7,13 @@ Bukkit 系列网页登录插件，支持单服和代理网络的独立登录服�
 ## 安装与本机试用
 
 1. 在 Minecraft 服务端所在机器安装 **Node.js 24**，确认启动 Minecraft 的系统用户可以运行 `node --version`。若使用面板或容器，请在同一容器内提供 Node.js 和启动子进程的权限。Java 版本按游戏服务端要求选择。
-2. 停服，把 `build/libs/nAuth-1.0.0.jar` 放到服务端 `plugins/`。先在测试服停用其他登录插件，避免重复拦截。启动一次，插件会生成 `plugins/nAuth/config.yml` 并启动本地 Node.js 子进程。无需 npm install、独立 nCaptcha 服务、SQLite 驱动或云端密钥。
-3. 看到控制台提示“验证网页已就绪”后，用同一台电脑上的 Minecraft 客户端连接 `127.0.0.1`，点击聊天栏的登录链接。输入账号和密码，首次绑定时再确认密码。点击“下一步”会直接弹出图片验证。**默认 127.0.0.1 仅供同机测试。远程玩家需要下方的公网配置。**
+2. 停服，把 `build/libs/nAuth-1.1.0.jar` 放到服务端 `plugins/`。先在测试服停用其他登录插件，避免重复拦截。启动一次，插件会生成 `plugins/nAuth/config.yml` 并启动本地 Node.js 子进程。无需 npm install、独立 nCaptcha 服务、SQLite 驱动或云端密钥。
+3. 看到控制台提示“验证网页已就绪”后，用同一台电脑上的 Minecraft 客户端连接 `127.0.0.1`，点击聊天栏的登录链接。确认页面上的玩家名，首次注册时设置并确认密码，以后只需输入密码。点击“下一步”会直接弹出图片验证。**默认 127.0.0.1 仅供同机测试。远程玩家需要下方的公网配置。**
 4. 已记住账号的浏览器打开链接后会直接弹出图片验证。完成一轮图片回正后，页面自动提交并显示像素加载动画，收到服务器放行确认后显示成功。若取消弹窗，可点击“我不是机器人”重试，或点击“使用密码登录”切回第一步。公共电脑请取消“记住我”。浏览器刷新后请在游戏中用 `/nauth` 重新打开链接。
 
-首次绑定写入 SQLite 的时机是人机验证通过、游戏主线程确认当前连接仍有效之后。每个 UUID 对应一个独立的 nAuth 账号，账号和游戏角色名分别忽略大小写查重。用户名限 3–32 位英文字母、数字和下划线，密码长度 10–128。请使用独立密码。
+首次注册在通过人机验证且游戏主线程确认连接仍有效后写入 SQLite。用户名取自服务端的玩家名，按 UUID 识别账号，玩家名忽略大小写查重。同一 UUID 改名后，成功验证会更新玩家名。密码长度为 10–128 位，请使用独立密码。
+
+**从 1.0 升级前请停服备份整个 `plugins/nAuth/`。** 1.1 首次启动会自动迁移 SQLite，移除原先自选的用户名，保留 UUID、玩家名、密码和免密设备。旧版程序需要配套的旧备份才能回滚。
 
 ## 设置游戏内验证点
 
@@ -33,7 +35,7 @@ waiting-point:
 
 ## 登录后跳转到其他服务器
 
-在代理网络中，把 nAuth 安装在登录服上。玩家经代理进入登录服，网页验证成功后，nAuth 先恢复玩家状态，再通过 [BungeeCord 插件消息通道](https://docs.papermc.io/paper/dev/plugin-messaging/#bungeecord-channel)发送 `Connect` 请求。支持 Velocity、BungeeCord 和实现同一协议的代理，无需在代理上安装 nAuth。
+在代理网络中，把 Bukkit 版 nAuth 安装在登录服上。玩家经代理进入登录服，网页验证成功后，nAuth 先恢复玩家状态，再通过 [BungeeCord 插件消息通道](https://docs.papermc.io/paper/dev/plugin-messaging/#bungeecord-channel)发送 `Connect` 请求。自动跳转支持 Velocity、BungeeCord 和实现同一协议的代理。单独开启跳转无法阻止未登录玩家切服，Velocity 请同时安装下面的配套插件。
 
 在登录服的 `plugins/nAuth/config.yml` 中加入或修改下面这段，保存后重启。默认关闭，旧配置也会维持单服行为。
 
@@ -48,7 +50,11 @@ transfer:
 - `delay-ticks` 可设为 0–200，默认在验证成功后等 10 tick，正常约半秒。玩家断线后会取消待发送的请求。
 - 网页成功表示登录服已通过验证。若发送后约 5 秒仍在登录服，聊天栏会提示输入 `/nauth retry`。重试只连接配置的目标，无法由玩家指定其他服务器。
 
-### Velocity 示例
+### Velocity 登录限制
+
+1. 登录服安装 `nAuth-1.1.0.jar`，Velocity 的 `plugins/` 目录安装 `nAuth-Velocity-1.1.0.jar`。其他子服无需安装。代理插件使用 Velocity 3.4.0 API，只需运行代理所需的 Java 环境。
+2. 首次启动代理会生成 `plugins/nauth-velocity/config.properties`。默认 `auth-server=auth`，将其改为代理中注册的登录服名称。保存后重启代理，确认日志显示 nAuth 已启用并核对登录服名称。登录服未注册或配置读取失败时，插件会拒绝新玩家登录。
+3. 使用 [Velocity 玩家信息转发](https://docs.papermc.io/velocity/player-information-forwarding/)保证登录服收到与代理一致的 UUID 和真实玩家地址。按 [Velocity 后端安全指南](https://docs.papermc.io/velocity/security/)限制后端端口只接受可信代理。直连后端的玩家不会经过代理检查。
 
 合并下列设置到现有 `velocity.toml` 对应区段，避免重复声明表。示例假设登录服和大厅与代理在同一台机器。其他代理需支持 BungeeCord 的 `Connect` 子通道。
 
@@ -62,7 +68,11 @@ try = ["auth"]
 bungee-plugin-message-channel = true
 ```
 
-**代理端也需要限制未验证的转服行为。** nAuth 只能管控登录服。按 [Velocity 配置说明](https://docs.papermc.io/velocity/configuration/)检查默认入口、强制主机与回退列表，确保玩家先到登录服。请在代理权限系统中限制普通玩家默认拥有的 [`velocity.command.server` 权限](https://docs.papermc.io/velocity/built-in-commands/)，并检查其他代理插件提供的切服命令。配置真实 IP 和 UUID 转发，后端端口只允许可信代理访问。在目标服离线时也请验证玩家不会绕过登录。
+未登录时，代理将首次连接指向登录服，拦截 `/server`，并在连接前检查其他插件改写后的实际目标。此时禁止跳往其他子服或外部地址，被登录服踢出时直接断开。登录服不可用时不会放行到大厅。验证通过后，玩家可按原权限切服。断开代理或重新进入登录服时需要重新验证。
+
+代理为每次登录服连接生成随机挑战。登录服仅在网页验证成功且玩家状态已恢复后，才通过 [插件消息通道](https://docs.papermc.io/velocity/dev/plugin-messaging/) `nauth:session` 回复。代理只接受来自当前登录服连接且与本次挑战匹配的回复。客户端消息、其他后端消息和 `Connect` 请求均不能授予登录状态。请仅安装可信代理和登录服插件。
+
+即使关闭 `transfer.enabled`，代理限制也会生效。需要自动跳转时再开启 `transfer` 和 `bungee-plugin-message-channel`。若网页成功但仍被限制，请核对两端插件版本、登录服名称、UUID 转发和自定义通道是否被过滤。旧版登录服无法回复挑战。
 
 ## 公网部署
 
@@ -127,9 +137,10 @@ server {
 
 推送代码、创建或更新 PR 时会自动运行 [GitHub Actions](https://github.com/haitang000/nAuth/actions/workflows/ci.yml)，也可以在 Actions 页面手动运行。流程使用 JDK 21 和 Node.js 24，检查脚本语法、编译两个版本的 Spigot API 目标、执行网页测试并用 MockBukkit 加载打包后的插件。通过后可从该次运行的 Artifacts 下载 JAR、含文档和配置示例的 ZIP 以及 SHA256SUMS。产物保留 14 天。
 
-使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。产物为 `build/libs/nAuth-1.0.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。
+使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。Bukkit 产物为 `build/libs/nAuth-1.1.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。代理产物为 `velocity/build/libs/nAuth-Velocity-1.1.0.jar`，字节码目标为 17。两端 JAR、配置示例和本说明一起打包为 `build/distributions/nAuth-1.1.0.zip`。
 
 - 默认构建用 Spigot 1.14 编译，再以 26.4.1 API 交叉编译，执行 `node --test test/auth.test.mjs`。另做过 1.16.5、1.18.2、1.20.6、1.21.11 和 26.1.2 API 编译检查。
+- `./gradlew.bat :velocity:test` 可单独运行代理事件测试，覆盖强制入口、命令和插件切服、踢出回退、外部转移、伪造消息、旧会话重放和错误配置。
 - 可选 `./gradlew.bat smoke` 使用 JDK 21、MockBukkit 和 Paper 1.21.11 API 加载实际 JAR，需本机 8790 端口空闲。分别检查单服和代理模式，覆盖命令拦截、位置和状态恢复、模拟放行、跨服消息格式、重试冷却和断线取消。
 - 自动化测试覆盖严格模式的 nCaptcha 验证意图、PoW 发题和伪造令牌拒绝。成功流程在隔离测试中省略人工挑战，使用 nCaptcha 自身的令牌签发和消费逻辑。测试代码不进 JAR。API 编译与模拟测试无法代替真实客户端验收。
 - 上线前用真实玩家检查首次绑定、同设备重连、换浏览器输错密码、撤销免密、离线旧链接、超时踢出以及游戏内权限。核对网页域名、IP 转发、图片能否正常回正和完成后能否移动。

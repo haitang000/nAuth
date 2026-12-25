@@ -6,6 +6,7 @@ import { request } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Accounts } from '../web/accounts.mjs';
 import { createApp } from '../web/app.mjs';
 import { createCaptcha } from '../web/ncaptcha/src/index.js';
@@ -13,7 +14,7 @@ import { captchaOptions } from '../web/captcha-options.mjs';
 import { resolveCaptchaOptions } from '../web/ncaptcha/src/core.js';
 
 const origin = 'https://login.example.test';
-const credentials = { username: 'Cedar_79', password: 'test-passphrase-439', remember: true };
+const credentials = { password: 'test-passphrase-439', remember: true };
 const newTicket = () => randomBytes(32).toString('base64url');
 
 async function setup(t, strict = false) {
@@ -77,27 +78,65 @@ test('绑定、SQLite 持久化、设备轮换和撤销、换设备登录', asyn
   const cookie = first.cookie.split(';')[0];
   assert.equal((await post('/api/session', { ticket })).status, 410);
   const secondDb = new Accounts(path);
-  assert.equal(secondDb.lookup({ uuid, player: 'Juniper' }).username, credentials.username);
+  assert.equal(secondDb.lookup({ uuid, player: 'Juniper' }).player, 'Juniper');
   assert.ok(secondDb.trusted(uuid, cookie.split('=')[1]));
   secondDb.close();
   const row = accounts.db.prepare('SELECT * FROM accounts').get();
   assert.equal(row.password_hash.length, 64);
   assert.equal(row.salt.length, 16);
   ticket = open();
-  assert.equal((await post('/api/session', { ticket })).body.username, null);
-  assert.equal((await post('/api/session', { ticket }, cookie)).body.username, credentials.username);
+  assert.equal((await post('/api/session', { ticket })).body.remembered, false);
+  assert.equal((await post('/api/session', { ticket }, cookie)).body.remembered, true);
   assert.equal((await post('/api/login', { ticket, useDevice: true }, cookie)).status, 403);
   const again = await post('/api/login', { ticket, useDevice: true, remember: true, token: await mint(ticket, 'login') }, cookie);
   assert.equal(again.status, 200);
   const rotated = again.cookie.split(';')[0];
   ticket = open();
-  assert.equal((await post('/api/session', { ticket }, cookie)).body.username, null);
-  assert.equal((await post('/api/session', { ticket }, rotated)).body.username, credentials.username);
+  assert.equal((await post('/api/session', { ticket }, cookie)).body.remembered, false);
+  assert.equal((await post('/api/session', { ticket }, rotated)).body.remembered, true);
   fromGame('FORGET ' + uuid);
-  assert.equal((await post('/api/session', { ticket }, rotated)).body.username, null);
+  assert.equal((await post('/api/session', { ticket }, rotated)).body.remembered, false);
   assert.equal((await post('/api/login', { ticket, ...credentials, password: 'wrong-password', token: await mint(ticket, 'login') })).status, 401);
   assert.equal((await post('/api/login', { ticket, ...credentials, token: await mint(ticket, 'login') })).status, 200);
   assert.equal((await post('/api/session', { ticket: open(randomUUID(), 'JUNIPER') })).status, 409);
+});
+
+test('旧版自选用户名升级为游戏名，保留 UUID、密码和设备，改名后仍需原密码', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'nauth-upgrade-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'legacy.sqlite');
+  const old = new DatabaseSync(path);
+  old.exec(`
+    CREATE TABLE accounts (uuid TEXT PRIMARY KEY, player TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE, salt BLOB, password_hash BLOB, created_at INTEGER, last_login INTEGER);
+    CREATE TABLE devices (digest TEXT PRIMARY KEY, uuid TEXT REFERENCES accounts(uuid) ON DELETE CASCADE, expires INTEGER);
+    CREATE INDEX device_owner ON devices(uuid);
+  `);
+  const session = { uuid: randomUUID(), player: 'Juniper' };
+  const other = { uuid: randomUUID(), player: 'Rowan' };
+  const seed = new Accounts(':memory:');
+  const proof = await seed.prepare(session, credentials);
+  const cookie = seed.commit(session, proof, null, true, 1);
+  const device = seed.db.prepare('SELECT * FROM devices').get();
+  seed.close();
+  old.prepare('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 1, 1)')
+    .run(session.uuid, session.player, other.player, proof.salt, proof.hash);
+  old.prepare('INSERT INTO devices VALUES (?, ?, ?)').run(device.digest, device.uuid, device.expires);
+  old.close();
+  const upgraded = new Accounts(path);
+  try {
+    assert.ok(upgraded.trusted(session.uuid, cookie));
+    assert.equal(upgraded.trusted(other.uuid, cookie), false);
+    assert.equal(upgraded.lookup(other), undefined);
+    upgraded.commit(other, await upgraded.prepare(other, { password: 'different-pass' }), null, false, 1);
+    const renamed = { ...session, player: 'Alder' };
+    await assert.rejects(upgraded.prepare(renamed, { password: 'different-pass' }), /密码不正确/);
+    upgraded.commit(renamed, await upgraded.prepare(renamed, credentials), null, false, 1);
+    assert.equal(upgraded.lookup(renamed).player, 'Alder');
+    assert.deepEqual(upgraded.db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally {
+    upgraded.close();
+  }
 });
 
 test('严格模式发题、静态资源和伪造令牌拒绝', async t => {
@@ -130,15 +169,18 @@ test('跨会话、过期、跨来源、跨 IP、离线链接均拒绝', async t 
   assert.equal((await post('/api/login', { ticket, token, ...credentials })).status, 410);
 });
 
-test('并发重复提交只放行一次，账号不可重复绑定', async t => {
-  const { post, open, mint, messages } = await setup(t);
+test('并发重复提交只放行一次，网页无法替换玩家身份', async t => {
+  const { post, open, mint, messages, accounts, uuid } = await setup(t);
   const ticket = open();
   const token = await mint(ticket);
   const replies = await Promise.all([1, 2].map(() => post('/api/login', { ticket, token, ...credentials })));
   assert.deepEqual(replies.map(r => r.status).sort(), [200, 409]);
   assert.equal(messages.filter(m => m.startsWith('PASS ')).length, 1);
-  const other = open(randomUUID(), 'Rowan');
-  assert.equal((await post('/api/login', { ticket: other, token: await mint(other), ...credentials })).status, 409);
+  const id = randomUUID();
+  const other = open(id, 'Rowan');
+  const fake = { username: 'Juniper', player: 'Juniper', uuid };
+  assert.equal((await post('/api/login', { ticket: other, token: await mint(other), ...credentials, ...fake })).status, 200);
+  assert.equal(accounts.lookup({ uuid: id, player: 'Rowan' }).player, 'Rowan');
 });
 
 test('密码计算期间退出游戏不会绑定或放行', async t => {

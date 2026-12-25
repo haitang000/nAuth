@@ -9,11 +9,12 @@ import { createCaptcha } from '../web/ncaptcha/src/index.js';
 import { captchaOptions } from '../web/captcha-options.mjs';
 
 const host = '127.0.0.1';
-const port = 8791;
+const port = Number(process.env.NAUTH_PREVIEW_PORT || 8791);
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid preview port');
 const origin = 'http://' + host + ':' + port;
 const uuid = '12acbb21-a0ef-44a3-b448-4eee34a33182';
 const name = Buffer.from('NAuthTester').toString('base64url');
-const dir = new URL('../.local/preview/', import.meta.url);
+const dir = new URL(port === 8791 ? '../.local/preview/' : `../.local/preview-${port}/`, import.meta.url);
 mkdirSync(dir, { recursive: true });
 const accounts = new Accounts(fileURLToPath(new URL('preview.sqlite', dir)));
 const captcha = createCaptcha(captchaOptions);

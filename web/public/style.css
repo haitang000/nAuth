@@ -21,6 +21,17 @@ main {
 #result.success { text-align: center; padding-bottom: 8px }
 #result.success svg { display: block }
 #result.success h1 { margin-top: 14px }
+@media (prefers-reduced-motion: no-preference) {
+  #result.success rect {
+    transform-box: fill-box; transform-origin: center;
+    animation: pixel-pop 190ms cubic-bezier(.22,.75,.35,1) backwards;
+  }
+}
+@keyframes pixel-pop {
+  0% { opacity: 0; transform: translateY(100%) scale(.2) }
+  60% { opacity: 1; transform: translateY(-18%) scale(1.18) }
+  100% { opacity: 1; transform: none }
+}
 
 /* Each tile is an 8 × 8 pixel grass block. */
 .pixels { --px: 3px; display: inline-flex; gap: calc(2 * var(--px)); vertical-align: middle }

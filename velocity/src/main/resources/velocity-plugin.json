@@ -1,0 +1,7 @@
+{
+  "id": "nauth-velocity",
+  "name": "nAuth Velocity",
+  "version": "${version}",
+  "authors": ["haitang000"],
+  "main": "dev.nauth.velocity.NAuthVelocity"
+}

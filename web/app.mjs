@@ -111,7 +111,7 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
     if (req.url === '/api/session') {
       const trusted = account && accounts.trusted(s.uuid, cookie);
       return sendJson(res, 200, { player: s.player, action, remaining: s.expires - Date.now(),
-        username: trusted ? account.username : null, days });
+        remembered: Boolean(trusted), days });
     }
     if (s.busy) throw new Problem('正在处理登录，请稍候。', 409);
     if (s.attempts >= 5) throw new Problem('尝试次数过多，请重新连接游戏。', 429);

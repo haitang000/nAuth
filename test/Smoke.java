@@ -1,4 +1,5 @@
 import dev.nauth.NAuth;
+import dev.nauth.protocol.SessionMessage;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.InputStreamReader;
@@ -20,17 +21,24 @@ import org.mockbukkit.mockbukkit.entity.PlayerMock;
 public class Smoke {
     static final class NetworkPlayer extends PlayerMock {
         int transfers;
+        byte[] reply;
         NetworkPlayer(ServerMock server) { super(server, "WebTester"); }
 
         @Override public void sendPluginMessage(Plugin plugin, String channel, byte[] data) {
             super.sendPluginMessage(plugin, channel, data);
+            if (hasPotionEffect(PotionEffectType.BLINDNESS) || getWalkSpeed()==0)
+                throw new AssertionError("message before player restoration");
+            if (SessionMessage.CHANNEL.equals(channel)) {
+                if (reply != null) throw new AssertionError("duplicate grant");
+                reply = data;
+                return;
+            }
             if (!"BungeeCord".equals(channel)) throw new AssertionError("unexpected channel");
             try (var input = new DataInputStream(new ByteArrayInputStream(data))) {
                 if (!"Connect".equals(input.readUTF()) || !"hub-2".equals(input.readUTF()) || input.available()!=0)
                     throw new AssertionError("invalid transfer message");
             } catch (java.io.IOException error) { throw new AssertionError(error); }
-            if (hasPotionEffect(PotionEffectType.BLINDNESS) || getWalkSpeed()==0)
-                throw new AssertionError("transfer before player restoration");
+            if (reply == null) throw new AssertionError("transfer before grant");
             transfers++;
         }
     }
@@ -80,6 +88,9 @@ public class Smoke {
             config.set("waiting-point.y",90);
             config.set("waiting-point.z",-5);
             server.addPlayer(p);
+            byte[] nonce = new byte[SessionMessage.NONCE_BYTES];
+            if (proxy) server.getMessenger().dispatchIncomingMessage(p, SessionMessage.CHANNEL,
+                    SessionMessage.challenge(p.getUniqueId(), nonce));
             if (!p.getLocation().equals(target)) throw new AssertionError("unsafe landing: "+p.getLocation());
             if (!p.hasPotionEffect(PotionEffectType.BLINDNESS) || p.getWalkSpeed()!=0 || p.getFlySpeed()!=0
                     || p.isCollidable()) throw new AssertionError("not frozen");
@@ -107,7 +118,7 @@ public class Smoke {
             if(!cmd.isCancelled()) throw new AssertionError("command allowed");
             plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"retry"});
             server.getScheduler().performTicks(10);
-            if (p.transfers != 0) throw new AssertionError("unauthenticated transfer");
+            if (p.transfers != 0 || p.reply != null) throw new AssertionError("unauthenticated transfer");
             var http = HttpClient.newHttpClient();
             var origin = "http://127.0.0.1:8790";
             var request = HttpRequest.newBuilder(URI.create(origin+"/api/session"))
@@ -122,6 +133,9 @@ public class Smoke {
             if (p.hasPotionEffect(PotionEffectType.BLINDNESS) || p.getWalkSpeed()!=.31f
                     || p.getFlySpeed()!=.12f || !p.isCollidable()) throw new AssertionError("quit cleanup");
             if (!p.reconnect()) throw new AssertionError("reconnect failed");
+            nonce[0] = 42;
+            byte[] challenge = SessionMessage.challenge(p.getUniqueId(), nonce);
+            if (proxy) server.getMessenger().dispatchIncomingMessage(p, SessionMessage.CHANNEL, challenge);
             var second = ((Map<?,?>)field(plugin, "pending")).get(p.getUniqueId());
             var peer = new PlayerMock(server, "SecondTester");
             peer.setAddress(new InetSocketAddress("127.0.0.1",25566));
@@ -132,7 +146,7 @@ public class Smoke {
             // Simulate the authenticated web response at the game-side IPC boundary.
             replies.add("PASS "+p.getUniqueId()+" "+token);
             server.getScheduler().performTicks(2);
-            if (!p.getLocation().equals(target)) throw new AssertionError("stale session accepted");
+            if (!p.getLocation().equals(target) || p.reply != null) throw new AssertionError("stale session accepted");
             replies.add("PASS "+p.getUniqueId()+" "+field(second, "token"));
             server.getScheduler().performTicks(2);
             if (!p.getLocation().equals(back)) throw new AssertionError("return failed: "+p.getLocation());
@@ -140,6 +154,8 @@ public class Smoke {
             if (p.hasPotionEffect(PotionEffectType.BLINDNESS) || p.getWalkSpeed()!=.31f
                     || p.getFlySpeed()!=.12f || !p.isCollidable()) throw new AssertionError("release cleanup");
             if (p.transfers != 0) throw new AssertionError("transfer delay ignored");
+            if (!java.util.Arrays.equals(p.reply, proxy ? SessionMessage.reply(p.getUniqueId(), challenge) : null))
+                throw new AssertionError("wrong Velocity session");
             server.getScheduler().performTicks(10);
             if (p.transfers != (proxy ? 1 : 0)) throw new AssertionError("unexpected transfer count "+p.transfers);
             plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"retry"});

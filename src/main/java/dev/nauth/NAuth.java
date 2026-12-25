@@ -1,5 +1,6 @@
 package dev.nauth;
 
+import dev.nauth.protocol.SessionMessage;
 import net.md_5.bungee.api.chat.ClickEvent;
 import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Location;
@@ -32,6 +33,7 @@ public class NAuth extends JavaPlugin implements Listener {
         final String token;
         final long expires;
         final WaitingArea.Stay stay;
+        byte[] proxyReply;
         Session(Player player, String token, int timeout, WaitingArea.Stay stay) {
             this.player = player;
             this.stay = stay;
@@ -47,6 +49,9 @@ public class NAuth extends JavaPlugin implements Listener {
         getServer().getScheduler().runTaskTimer(this, this::tick, 1L, 2L);
         try {
             saveDefaultConfig();
+            getServer().getMessenger().registerOutgoingPluginChannel(this, SessionMessage.CHANNEL);
+            getServer().getMessenger().registerIncomingPluginChannel(this, SessionMessage.CHANNEL,
+                    (channel, player, data) -> onChallenge(player, data));
             if (getConfig().getBoolean("transfer.enabled", false)) {
                 try {
                     transfer = new ProxyTransfer(this);
@@ -78,6 +83,26 @@ public class NAuth extends JavaPlugin implements Listener {
     }
 
     boolean locked(Player player) { return verified.get(player.getUniqueId()) != player; }
+
+    private void onChallenge(Player player, byte[] data) {
+        UUID id = player.getUniqueId();
+        if (!player.isOnline() || getServer().getPlayer(id) != player) return;
+        byte[] reply = SessionMessage.reply(id, data);
+        if (reply == null) return;
+        Session s = pending.get(id);
+        if (s != null && s.player == player) s.proxyReply = reply;
+        else if (!locked(player)) notifyProxy(player, reply);
+    }
+
+    private void notifyProxy(Player player, byte[] reply) {
+        if (reply == null) return;
+        try {
+            player.sendPluginMessage(this, SessionMessage.CHANNEL, reply);
+        } catch (RuntimeException ex) {
+            getLogger().log(Level.WARNING, "无法通知 Velocity 放行玩家", ex);
+            player.sendMessage("§c[nAuth] 无法通知代理，请重新连接。");
+        }
+    }
 
     boolean allowsTeleport(PlayerTeleportEvent e) { return area.allows(e); }
 
@@ -232,6 +257,7 @@ public class NAuth extends JavaPlugin implements Listener {
                     continue;
                 }
                 verified.put(uuid, s.player);
+                notifyProxy(s.player, s.proxyReply);
                 web.send("ACK " + s.token);
                 s.player.sendMessage("§a[nAuth] 验证成功，欢迎进入游戏！");
                 if (transfer != null) transfer.request(s.player);

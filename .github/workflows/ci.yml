@@ -42,16 +42,18 @@ jobs:
             node --check "$file"
           done
 
-      - name: Compile both Spigot API targets, test web login and load the packaged plugin
+      - name: Build and test Bukkit, Velocity and web login
         run: ./gradlew --no-daemon --stacktrace clean build smoke
 
       - name: Verify distribution and generate checksums
         run: |
           mkdir artifacts
-          cp build/libs/nAuth-*.jar build/distributions/nAuth-*.zip artifacts/
+          cp build/libs/nAuth-*.jar velocity/build/libs/nAuth-Velocity-*.jar build/distributions/nAuth-*.zip artifacts/
           cd artifacts
           unzip -tq nAuth-*.zip
-          unzip -p nAuth-*.zip '*.jar' | cmp - nAuth-*.jar
+          for plugin in nAuth-*.jar; do
+            unzip -p nAuth-*.zip "$plugin" | cmp - "$plugin"
+          done
           sha256sum nAuth-*.jar nAuth-*.zip > SHA256SUMS
 
       - name: Upload plugin and distribution

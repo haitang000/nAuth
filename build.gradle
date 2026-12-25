@@ -1,6 +1,8 @@
 import java.security.MessageDigest
 plugins { id 'java' }
-version = '1.0.0'
+version = '1.1.0'
+sourceSets.main.java.srcDir 'shared/src/main/java'
+evaluationDependsOn(':velocity')
 
 // Pin the oldest API for production, compile independently against the newest as a compatibility check.
 def spigot = { String version, String buildId, String checksum ->
@@ -52,8 +54,10 @@ check.dependsOn 'compileLatest', 'webTest'
 
 tasks.register('releaseZip', Zip) {
     from tasks.jar
+    from project(':velocity').tasks.named('jar')
     from 'README.md'
     from('src/main/resources/config.yml') { rename { 'config.example.yml' } }
+    from('velocity/src/main/resources/config.properties') { rename { 'velocity-config.example.properties' } }
     destinationDirectory = layout.buildDirectory.dir('distributions')
 }
 assemble.dependsOn 'releaseZip'
