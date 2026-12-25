@@ -1,5 +1,7 @@
 # nAuth
 
+[![CI](https://github.com/haitang000/nAuth/actions/workflows/ci.yml/badge.svg)](https://github.com/haitang000/nAuth/actions/workflows/ci.yml)
+
 Bukkit 系列单服登录插件。玩家从游戏里的私聊链接打开系统浏览器，网页完成后自动回到可操作状态。无需客户端模组。服务端无法强制弹出原版客户端内嵌浏览器。
 
 ## 安装与本机试用
@@ -88,6 +90,8 @@ server {
 - 集成本地 nCaptcha 0.2.0 运行文件，位于 `web/ncaptcha/`，保留 [Apache 2.0 许可](web/ncaptcha/LICENSE)。严格模式启用图片挑战和服务端意图绑定，关闭外部 IP 信誉查询。题目与会话状态保存在进程内存中，重启失效。登录失败达到 5 次需重连，账号和来源另有限流。每次认证都要用新令牌。
 
 ## 构建与验收
+
+推送代码、创建或更新 PR 时会自动运行 [GitHub Actions](https://github.com/haitang000/nAuth/actions/workflows/ci.yml)，也可以在 Actions 页面手动运行。流程使用 JDK 21 和 Node.js 24，检查脚本语法、编译两个版本的 Spigot API 目标、执行网页测试并用 MockBukkit 加载打包后的插件。通过后可从该次运行的 Artifacts 下载 JAR、含文档和配置示例的 ZIP 以及 SHA256SUMS。产物保留 14 天。
 
 使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。产物为 `build/libs/nAuth-1.0.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。
 
