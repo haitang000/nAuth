@@ -28,6 +28,7 @@ async function setup(t, strict = false) {
     messages.push(line);
     const [op,, id] = line.split(' ');
     if (op === 'CHECK') fromGame('COMMIT ' + id);
+    if (op === 'CHECK_CHANGE') fromGame('ALLOW_CHANGE ' + id);
     if (op === 'PASS') fromGame('ACK ' + id);
   } });
   server.listen(0, '127.0.0.1');
@@ -41,9 +42,9 @@ async function setup(t, strict = false) {
     rmSync(dir, { recursive: true, force: true });
   });
   const uuid = randomUUID();
-  function open(id = uuid, player = 'Juniper', ttl = 180000) {
+  function open(id = uuid, player = 'Juniper', ttl = 180000, operation = 'OPEN') {
     const ticket = newTicket();
-    fromGame(['OPEN', ticket, id, Buffer.from(player).toString('base64url'), Date.now() + ttl, '127.0.0.1'].join(' '));
+    fromGame([operation, ticket, id, Buffer.from(player).toString('base64url'), Date.now() + ttl, '127.0.0.1'].join(' '));
     return ticket;
   }
   async function post(url, body, cookie = '', extra = {}) {
@@ -228,6 +229,92 @@ test('改密过程中游戏断线，旧密码保持有效且不放行', async t 
   assert.equal((await post('/api/password', { ticket, reminder, choice: 'skip' })).status, 410);
   assert.deepEqual(messages, []);
   assert.ok((await login(open())).body.reminder);
+});
+
+test('主动改密要求旧密码和专用人机验证，不接受免密凭据或登录票据', async t => {
+  const { open, post, mint, messages, uuid, accounts } = await setup(t);
+  const login = open();
+  const registration = await post('/api/login', { ticket: login, ...credentials, token: await mint(login) });
+  const cookie = registration.cookie.split(';')[0];
+  const oldPassword = credentials.password;
+  const newPassword = 'changed-passphrase';
+  const path = '/api/change-password';
+  const ordinary = open();
+  assert.equal((await post(path, { ticket: ordinary, oldPassword, newPassword })).status, 403);
+  messages.length = 0;
+  const first = open(uuid, 'Juniper', 180000, 'CHANGE');
+  const ticket = open(uuid, 'Juniper', 180000, 'CHANGE');
+  assert.equal((await post('/api/session', { ticket: first })).status, 410);
+  const session = await post('/api/session', { ticket }, cookie);
+  assert.equal(session.body.action, 'change_password');
+  assert.equal(session.body.remembered, false);
+  assert.equal((await post('/api/login', { ticket }, cookie)).status, 403);
+  assert.equal((await post('/api/password', { ticket, choice: 'skip' })).status, 403);
+  const valid = { ticket, oldPassword, newPassword };
+  assert.equal((await post(path, valid, cookie)).status, 403);
+  const token = () => mint(ticket, 'change_password');
+  assert.equal((await post(path, { ticket, newPassword, useDevice: true, token: await token() }, cookie)).status, 400);
+  assert.equal((await post(path, { ...valid, oldPassword: 'wrong', token: await token() }, cookie)).status, 401);
+  assert.equal((await post(path, { ...valid, newPassword: oldPassword, token: await token() })).status, 400);
+  assert.deepEqual(messages, []);
+  assert.ok(accounts.trusted(uuid, cookie.split('=')[1]));
+  const updated = await post(path, { ...valid, token: await token() }, cookie);
+  assert.equal(updated.status, 200);
+  assert.match(updated.cookie, /Max-Age=0/);
+  assert.deepEqual(messages, ['CHECK_CHANGE ' + uuid + ' ' + ticket, 'CHANGED ' + uuid + ' ' + ticket]);
+  assert.equal((await post(path, valid)).status, 410);
+  assert.equal(accounts.trusted(uuid, cookie.split('=')[1]), false);
+  assert.equal((await post('/api/login', { ticket: ordinary, password: oldPassword, token: await mint(ordinary, 'login') })).status, 401);
+  assert.equal((await post('/api/login', { ticket: ordinary, password: newPassword, token: await mint(ordinary, 'login') })).status, 200);
+});
+
+test('跨服改密绑定当前代理连接，支持短旧密码并在断线后失效', async t => {
+  const { fromGame, uuid, base, post, mint, messages, accounts } = await legacyAccount(t);
+  const key = newTicket();
+  const player = 'Juniper';
+  const grant = () => fromGame(['GRANT', key, uuid, Buffer.from(player).toString('base64url'), 180000, '127.0.0.1'].join(' '));
+  async function proxy(operation, secret = key) {
+    const req = request(base + '/api/proxy-password', { method: 'POST', headers: {
+      host: new URL(origin).host, 'content-type': 'application/json', authorization: 'Bearer ' + secret
+    } });
+    const response = once(req, 'response');
+    req.end(JSON.stringify({ operation, uuid }));
+    const [res] = await response;
+    let body = '';
+    for await (const chunk of res) body += chunk;
+    return { status: res.statusCode, body };
+  }
+  assert.equal((await proxy('open')).status, 403);
+  grant();
+  assert.equal((await proxy('open', newTicket())).status, 403);
+  const ticket = (await proxy('open')).body;
+  assert.match(ticket, /^[\w-]{43}$/);
+  assert.notEqual(ticket, key);
+  const change = (newPassword, token) => post('/api/change-password', { ticket, oldPassword: 'small', newPassword, token });
+  assert.equal((await change('short', await mint(ticket, 'change_password'))).status, 400);
+  assert.equal((await change('new-passphrase', await mint(ticket, 'change_password'))).status, 200);
+  assert.deepEqual(messages, []);
+  await accounts.prepare({ uuid, player }, { password: 'new-passphrase' });
+  const second = (await proxy('open')).body;
+  assert.equal((await proxy('close')).status, 204);
+  assert.equal((await post('/api/session', { ticket: second })).status, 410);
+  assert.equal((await proxy('open')).status, 403);
+});
+
+test('主动改密尚未提交时断线，保留旧密码', async t => {
+  const { fromGame, uuid, open, post, mint, messages, accounts } = await legacyAccount(t);
+  const ticket = open(uuid, 'Juniper', 180000, 'CHANGE');
+  const derive = accounts.newPassword.bind(accounts);
+  accounts.newPassword = password => {
+    fromGame('CLOSE ' + ticket);
+    return derive(password);
+  };
+  const reply = await post('/api/change-password', {
+    ticket, token: await mint(ticket, 'change_password'), oldPassword: 'small', newPassword: 'new-passphrase'
+  });
+  assert.equal(reply.status, 410);
+  assert.deepEqual(messages, []);
+  await accounts.prepare({ uuid, player: 'Juniper' }, { password: 'small' });
 });
 
 test('严格模式发题、静态资源和伪造令牌拒绝', async t => {

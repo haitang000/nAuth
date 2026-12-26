@@ -156,18 +156,36 @@ async function start() {
   const started = Date.now();
   const { player, action, remaining, remembered, days } = await withLoader('正在连接游戏服务器…', 'session');
   const bind = action === 'bind';
+  const changing = action === 'change_password';
+  const retryChange = '请在游戏中重新输入 /nauth changepassword。';
   const end = started + remaining;
   const updateClock = () => {
     const secs = Math.max(0, Math.ceil((end - Date.now()) / 1000));
     clock.textContent = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
-    if (!secs) finish('验证已超时', '请重新连接游戏服务器，获取新的登录链接。');
+    if (!secs) finish('验证已超时', changing ? retryChange : '请重新连接游戏服务器，获取新的登录链接。');
   };
   $('#credentials h1').textContent = bind ? '设置密码' : '密码登录';
   $('#message').textContent = bind ? '首次进入服务器，请为 ' + player + ' 设置密码。' : '请输入 ' + player + ' 的密码。';
-  if (bind) {
+  if (changing) {
+    document.title = '修改密码';
+    $('#credentials h1').textContent = '修改密码';
+    $('#message').textContent = '正在为 ' + player + ' 修改登录密码。';
+    $('label[for=password]').textContent = '旧密码';
+    $('#password').placeholder = '请输入当前密码';
+    $('#changeRow').hidden = false;
+    $('#replacement').disabled = false;
+    $('#replacement').required = true;
+    $('label[for=confirm]').textContent = '确认新密码';
+    $('#confirm').placeholder = '再输入一次新密码';
+    $('#credentials .remember').hidden = true;
+    $('#changeNote').hidden = false;
+    $('footer').textContent = '请勿在游戏聊天栏中输入密码或分享改密链接';
+  } else if (bind) {
     $('#password').autocomplete = 'new-password';
     $('#password').minLength = 10;
     $('#password').placeholder = '至少 10 位';
+  }
+  if (bind || changing) {
     $('#confirmRow').hidden = false;
     $('#confirm').required = true;
   }
@@ -177,7 +195,8 @@ async function start() {
   $('#verifyMessage').textContent = bind
     ? '通过后会自动注册并登录。'
     : '通过后会自动以 ' + player + ' 的身份进入游戏。';
-  let useDevice = remembered;
+  if (changing) $('#verifyMessage').textContent = '完成验证后将核对旧密码并保存新密码。';
+  let useDevice = !changing && remembered;
   let submitting = false;
   let reminder;
 
@@ -204,7 +223,7 @@ async function start() {
     showVerification();
     void widget.verify().catch(error => {
       if (error.name !== 'AbortError' && error.status === 410 && current === verification) {
-        finish('链接已失效', error.message);
+        finish('链接已失效', changing ? retryChange : error.message);
       }
     });
   }
@@ -249,12 +268,19 @@ async function start() {
   };
   $('#skipPassword').onclick = () => void completeReminder('skip');
 
-  // Only nCaptcha's success event can initiate login.
-  async function login(token) {
+  // Both operations require a fresh nCaptcha result bound to the current action.
+  async function submitVerified(token) {
     if (done || submitting || current !== verification || !token) return;
     submitting = true;
     $('#verifyError').textContent = '';
     try {
+      if (changing) {
+        await withLoader('正在修改密码…', 'change-password', {
+          oldPassword: $('#password').value, newPassword: $('#replacement').value, token
+        });
+        finish('密码已修改', '所有浏览器的免密登录已撤销。可以关闭此页，回到游戏了。', true);
+        return;
+      }
       const credentials = useDevice ? { useDevice: true } : { password: $('#password').value };
       const remember = $(useDevice ? '#deviceRemember input' : '#remember').checked;
       const result = await withLoader(bind ? '正在注册并登录…' : '正在登录…', 'login', { ...credentials, token, remember });
@@ -267,7 +293,7 @@ async function start() {
       finish(bind ? '注册成功' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
     } catch (error) {
       if (done) return;
-      if (error.status === 410) return finish('链接已失效', error.message);
+      if (error.status === 410) return finish('链接已失效', changing ? retryChange : error.message);
       clock.hidden = false;
       if ([400, 401, 409].includes(error.status)) {
         if (error.status === 401) $('#password').value = '';
@@ -285,7 +311,7 @@ async function start() {
   widget = Captcha.render(captchaBox, {
     form, action, prewarm: false,
     intent: async signal => (await api('intent', {}, signal)).intent,
-    onSuccess: login,
+    onSuccess: submitVerified,
     onStateChange(state) {
       if (state === 'loading') $('#verifyError').textContent = '';
     }
@@ -297,7 +323,12 @@ async function start() {
     event.preventDefault();
     if (done || submitting || current !== form) return;
     $('#error').textContent = '';
-    if (bind && $('#confirm').value !== $('#password').value) {
+    if (changing && $('#replacement').value === $('#password').value) {
+      $('#error').textContent = '新密码不能与旧密码相同。';
+      $('#replacement').focus();
+      return;
+    }
+    if ((bind || changing) && $('#confirm').value !== $(changing ? '#replacement' : '#password').value) {
       $('#error').textContent = '两次输入的密码不一致。';
       $('#confirm').focus();
       return;

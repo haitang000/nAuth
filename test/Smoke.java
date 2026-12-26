@@ -189,6 +189,9 @@ public class Smoke {
             if (p.hasTeleported() || !p.hasPotionEffect(PotionEffectType.BLINDNESS)) throw new AssertionError("maintenance");
             var session = ((Map<?,?>)field(plugin, "pending")).get(p.getUniqueId());
             var token = field(session, "token");
+            var changes = (Map<?,?>)field(plugin, "changes");
+            plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"changepassword"});
+            if (!changes.isEmpty()) throw new AssertionError("password change before login");
             scanMap(server, p, token);
             if (!p.getInventory().getItemInOffHand().getType().isAir()) throw new AssertionError("offhand obstructed");
             var held = new PlayerItemHeldEvent(p, 0, 1);
@@ -258,6 +261,24 @@ public class Smoke {
             var walk = new PlayerMoveEvent(p,back.clone(),back.clone().add(1,0,0));
             server.getPluginManager().callEvent(walk);
             if (walk.isCancelled()) throw new AssertionError("still locked after pass");
+            plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"changepassword","invalid"});
+            if (!changes.isEmpty()) throw new AssertionError("chat password accepted");
+            plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"changepassword"});
+            var change = changes.get(p.getUniqueId());
+            String changeId = (String)field(change, "token");
+            if (changeId.equals(field(second, "token")) || !changeId.matches("[A-Za-z0-9_-]{43}"))
+                throw new AssertionError("invalid change link");
+            plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"changepassword"});
+            if (changes.get(p.getUniqueId()) != change) throw new AssertionError("missing cooldown");
+            // A password action must never be interpreted as a new login.
+            replies.add("PASS "+p.getUniqueId()+" "+changeId);
+            replies.add("CHANGED "+p.getUniqueId()+" "+token);
+            server.getScheduler().performTicks(12);
+            if (changes.get(p.getUniqueId()) != change || !p.getLocation().equals(back)
+                    || p.transfers != (proxy ? 1 : 0)) throw new AssertionError("change was treated as login");
+            replies.add("CHANGED "+p.getUniqueId()+" "+changeId);
+            server.getScheduler().performTicks(2);
+            if (!changes.isEmpty()) throw new AssertionError("change not completed");
             crowdedInventory(server, plugin, true);
             crowdedInventory(server, plugin, false);
             p.setOp(true);
@@ -279,7 +300,9 @@ public class Smoke {
                 if (p.transfers != 2) throw new AssertionError("retry not sent");
                 server.getScheduler().performTicks(105);
                 plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"retry"});
+                plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"changepassword"});
                 p.disconnect();
+                if (!changes.isEmpty()) throw new AssertionError("change link survived disconnect");
                 server.getScheduler().performTicks(12);
                 if (p.transfers != 2) throw new AssertionError("transfer after quit");
             }

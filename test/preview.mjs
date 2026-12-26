@@ -25,6 +25,7 @@ const { server, fromGame } = createApp({
     const [op, player, id] = line.split(' ');
     if (player !== uuid || id !== current) return;
     if (op === 'CHECK') fromGame('COMMIT ' + id);
+    if (op === 'CHECK_CHANGE') fromGame('ALLOW_CHANGE ' + id);
     if (op === 'PASS') fromGame('ACK ' + id);
   }
 });
@@ -32,10 +33,11 @@ const { server, fromGame } = createApp({
 // Refreshing the page simulates disconnecting and joining again.
 createServer((req, res) => {
   if (req.headers.host !== new URL(origin).host) return res.writeHead(403).end();
-  if (req.method === 'GET' && req.url === '/') {
+  if (req.method === 'GET' && (req.url === '/' || req.url === '/changepassword')) {
     if (current) fromGame('CLOSE ' + current);
     current = randomBytes(32).toString('base64url');
-    fromGame(['OPEN', current, uuid, name, Date.now() + 180000, host].join(' '));
+    const operation = req.url === '/changepassword' ? 'CHANGE' : 'OPEN';
+    fromGame([operation, current, uuid, name, Date.now() + 180000, host].join(' '));
     res.writeHead(302, { Location: '/login#' + current, 'Cache-Control': 'no-store' });
     return res.end();
   }

@@ -46,9 +46,15 @@ public final class NAuthVelocity {
     private volatile RegisteredServer auth;
 
     // Key by the actual proxy connection, even if two players have the same UUID during reconnect.
-    private record Pending(ServerConnection backend, byte[] expected) {}
-    private static final Pending VERIFIED = new Pending(null, null);
-    private final Map<Player, Pending> sessions = Collections.synchronizedMap(new IdentityHashMap<>());
+    private interface State {}
+    private record Pending(ServerConnection backend, byte[] expected) implements State {}
+    private static final class Verified implements State {
+        final String key;
+        long nextRequest;
+        Verified(byte[] proof) { key = SessionMessage.passwordKey(proof); }
+    }
+    private final Map<Player, State> sessions = Collections.synchronizedMap(new IdentityHashMap<>());
+    private volatile PasswordLinks passwords;
 
     @Inject
     public NAuthVelocity(ProxyServer proxy, Logger logger, @DataDirectory Path directory) {
@@ -75,13 +81,21 @@ public final class NAuthVelocity {
             String name = settings.getProperty("auth-server", "").trim();
             auth = proxy.getServer(name).orElseThrow(() -> new IllegalArgumentException("未知登录服 " + name));
             logger.info("nAuth 已启用，未验证玩家只能进入 {}", name);
+            String origin = settings.getProperty("public-url", "").trim();
+            if (!origin.isEmpty()) {
+                try {
+                    passwords = new PasswordLinks(origin);
+                } catch (IllegalArgumentException ex) {
+                    logger.error("跨服改密未启用，请检查 public-url。");
+                }
+            }
         } catch (IOException | RuntimeException ex) {
             logger.error("nAuth 初始化失败，拒绝新连接。请检查 config.properties 和 velocity.toml 并重启。", ex);
         }
     }
 
     private boolean verified(Player player) {
-        return sessions.get(player) == VERIFIED;
+        return sessions.get(player) instanceof Verified;
     }
 
     @Subscribe(priority = Short.MIN_VALUE)
@@ -106,12 +120,43 @@ public final class NAuthVelocity {
 
     @Subscribe(priority = Short.MIN_VALUE)
     public void command(CommandExecuteEvent event) {
-        if (!(event.getCommandSource() instanceof Player player) || verified(player)) return;
-        String name = event.getResult().getCommand().orElse(event.getCommand()).stripLeading().split("\\s+", 2)[0];
+        if (!(event.getCommandSource() instanceof Player player) || !event.getResult().isAllowed()) return;
+        String[] args = event.getResult().getCommand().orElse(event.getCommand()).strip().split("\\s+", 3);
+        String name = args[0];
+        if (name.equalsIgnoreCase("nauth") && args.length >= 2 && args[1].equalsIgnoreCase("changepassword")) {
+            if (player.getCurrentServer().map(ServerConnection::getServer).orElse(null) == auth) return;
+            event.setResult(CommandExecuteEvent.CommandResult.denied());
+            if (!(sessions.get(player) instanceof Verified current)) player.sendMessage(LOCKED);
+            else if (args.length != 2) player.sendMessage(Component.text("请只输入 /nauth changepassword，密码请在网页中输入。"));
+            else if (passwords == null) player.sendMessage(Component.text("[nAuth] 跨服改密未配置，请联系服主设置 public-url。"));
+            else requestPasswordLink(player, current);
+            return;
+        }
+        if (verified(player)) return;
         if (name.equalsIgnoreCase("server") || name.equalsIgnoreCase("velocity:server")) {
             event.setResult(CommandExecuteEvent.CommandResult.denied());
             player.sendMessage(LOCKED);
         }
+    }
+
+    private void requestPasswordLink(Player player, Verified current) {
+        synchronized (current) {
+            long now = System.currentTimeMillis();
+            if (now < current.nextRequest) {
+                player.sendMessage(Component.text("[nAuth] 请稍后再获取新链接。"));
+                return;
+            }
+            current.nextRequest = now + 5000;
+        }
+        passwords.open(player.getUniqueId(), current.key).whenComplete((link, error) -> {
+            if (player.isActive() && sessions.get(player) == current)
+                player.sendMessage(error == null ? link : Component.text("[nAuth] 无法获取改密链接，请稍后再试或重新连接。"));
+        });
+    }
+
+    private void clear(Player player) {
+        if (sessions.remove(player) instanceof Verified current && passwords != null)
+            passwords.revoke(player.getUniqueId(), current.key);
     }
 
     @Subscribe(priority = Short.MIN_VALUE)
@@ -129,7 +174,7 @@ public final class NAuthVelocity {
     @Subscribe(priority = Short.MAX_VALUE)
     public void connected(ServerConnectedEvent event) {
         Player player = event.getPlayer();
-        if (event.getServer() == auth) sessions.remove(player);
+        if (event.getServer() == auth) clear(player);
         else if (!verified(player)) player.disconnect(LOCKED);
     }
 
@@ -158,15 +203,14 @@ public final class NAuthVelocity {
         event.setResult(PluginMessageEvent.ForwardResult.handled());
         if (!(event.getSource() instanceof ServerConnection backend) || backend.getServer() != auth) return;
         Player player = backend.getPlayer();
-        Pending pending = sessions.get(player);
-        if (pending == null || pending.backend() != backend || event.getTarget() != player
+        if (!(sessions.get(player) instanceof Pending pending) || pending.backend() != backend || event.getTarget() != player
                 || !player.isActive() || player.getCurrentServer().orElse(null) != backend
                 || !MessageDigest.isEqual(pending.expected(), event.getData())) return;
-        sessions.replace(player, pending, VERIFIED);
+        sessions.replace(player, pending, new Verified(pending.expected()));
     }
 
     @Subscribe
     public void disconnect(DisconnectEvent event) {
-        sessions.remove(event.getPlayer());
+        clear(event.getPlayer());
     }
 }

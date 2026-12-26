@@ -7,7 +7,7 @@ Bukkit 系列网页登录插件，支持单服和代理网络的独立登录服�
 ## 安装与本机试用
 
 1. 在 Minecraft 服务端所在机器安装 **Node.js 24**，确认启动 Minecraft 的系统用户可以运行 `node --version`。若使用面板或容器，请在同一容器内提供 Node.js 和启动子进程的权限。Java 版本按游戏服务端要求选择。
-2. 停服，把 `build/libs/nAuth-1.2.1.jar` 放到服务端 `plugins/`。先在测试服停用其他登录插件，避免重复拦截。启动一次，插件会生成 `plugins/nAuth/config.yml` 并启动本地 Node.js 子进程。无需 npm install、独立 nCaptcha 服务、SQLite 驱动或云端密钥。
+2. 停服，把 `build/libs/nAuth-1.3.0.jar` 放到服务端 `plugins/`。先在测试服停用其他登录插件，避免重复拦截。启动一次，插件会生成 `plugins/nAuth/config.yml` 并启动本地 Node.js 子进程。无需 npm install、独立 nCaptcha 服务、SQLite 驱动或云端密钥。
 3. 看到控制台提示“验证网页已就绪”后，用同一台电脑上的 Minecraft 客户端连接 `127.0.0.1`，点击聊天栏的登录链接。确认页面上的玩家名，首次注册时设置并确认密码，以后只需输入密码。点击“下一步”会直接弹出图片验证。**默认 127.0.0.1 仅供同机测试。远程玩家需要下方的公网配置。**
 4. 已记住账号的浏览器打开链接后会直接弹出图片验证。完成一轮图片回正后，页面自动提交并显示像素加载动画，收到服务器放行确认后显示成功。若取消弹窗，可点击“我不是机器人”重试，或点击“使用密码登录”切回第一步。公共电脑请取消“记住我”。浏览器刷新后请在游戏中用 `/nauth` 重新打开链接。
 
@@ -16,6 +16,23 @@ Bukkit 系列网页登录插件，支持单服和代理网络的独立登录服�
 已有 nAuth 账号可继续使用 1–9 位的旧密码。密码和人机验证都通过后，网页会单独提示修改密码。选择“修改并登录”会更新密码并撤销旧的免密凭据，当前浏览器按本次“记住我”的选择重新授权。选择“稍后修改，直接登录”会保留原密码，下次手动输入短密码时再次提醒。两种操作均沿用本次验证和原倒计时。免密登录保持原流程。
 
 **从 1.0 升级前请停服备份整个 `plugins/nAuth/`。** 1.1 首次启动会自动迁移 SQLite，移除原先自选的用户名，保留 UUID、玩家名、密码和免密设备。旧版程序需要配套的旧备份才能回滚。
+
+## 登录后修改密码
+
+1. 登录后在游戏中输入 `/nauth changepassword`，点击私聊中的“点击修改密码”。**不要在命令或聊天栏里输入密码。**
+2. 核对网页上的玩家名，输入旧密码、新密码并确认新密码。新密码须为 10–128 位，且与旧密码不同。即使浏览器记住了账号，也必须输入旧密码。
+3. 点击“下一步”完成一轮 nCaptcha。验证通过后自动保存，撤销所有浏览器的免密凭据。玩家继续在线，下一次登录需使用新密码。
+
+链接有效期沿用 `timeout-seconds`，只能使用一次。重新获取链接会使先前的改密链接失效。中途退出网页不会踢出游戏。若在登录服发起改密时正在等待自动跨服，插件会取消待发送的跨服请求，之后可执行 `/nauth retry`。离开登录服后需重新获取链接。
+
+单服和登录服无需额外配置。**要在 Velocity 大厅或其他子服使用这条命令**，请将两端更新到 1.3.0，在代理的 `plugins/nauth-velocity/config.properties` 中填写与登录服相同的 `public-url`，保存后重启代理。示例如下。
+
+```properties
+auth-server=auth
+public-url=https://login.example.com
+```
+
+代理需要能访问该地址。使用反向代理时，请向 nAuth 转发 `POST /api/proxy-password` 和 `Authorization` 请求头，避免记录请求头、正文和响应。生产环境使用 HTTPS。代理仅在已验证的连接上申请改密链接，断线时通知登录服撤销。代理断线通知无法送达时，已签发链接会在原期限内失效。连续在线超过 24 小时或登录服重启后，须重新连接以恢复跨服改密能力。此设置留空时，仅能在安装了 Bukkit 版 nAuth 的服务器上使用命令。
 
 ## 用手机扫描登录地图
 
@@ -72,7 +89,7 @@ transfer:
 
 ### Velocity 登录限制
 
-1. 登录服安装 `nAuth-1.2.1.jar`，Velocity 的 `plugins/` 目录安装 `nAuth-Velocity-1.2.1.jar`。其他子服无需安装。代理插件使用 Velocity 3.4.0 API，只需运行代理所需的 Java 环境。
+1. 登录服安装 `nAuth-1.3.0.jar`，Velocity 的 `plugins/` 目录安装 `nAuth-Velocity-1.3.0.jar`。其他子服无需安装。代理插件使用 Velocity 3.4.0 API，只需运行代理所需的 Java 环境。
 2. 首次启动代理会生成 `plugins/nauth-velocity/config.properties`。默认 `auth-server=auth`，将其改为代理中注册的登录服名称。保存后重启代理，确认日志显示 nAuth 已启用并核对登录服名称。登录服未注册或配置读取失败时，插件会拒绝新玩家登录。
 3. 使用 [Velocity 玩家信息转发](https://docs.papermc.io/velocity/player-information-forwarding/)保证登录服收到与代理一致的 UUID 和真实玩家地址。按 [Velocity 后端安全指南](https://docs.papermc.io/velocity/security/)限制后端端口只接受可信代理。直连后端的玩家不会经过代理检查。
 
@@ -141,6 +158,7 @@ server {
 | 命令 | 行为 |
 | --- | --- |
 | 玩家 `/nauth` | 重新显示当前连接的链接，不延长有效期 |
+| 已验证玩家 `/nauth changepassword` | 获取一次性网页改密链接，要求旧密码和独立的人机验证 |
 | 已验证玩家 `/nauth forget` | 撤销该账号全部浏览器的免密凭据，当前连接继续有效 |
 | 已验证玩家 `/nauth retry` | 跨服开启时重新请求连接配置的目标服 |
 | 已验证管理员 `/nauth setspawn` | 设定固定验证点，需要 `nauth.setspawn` 权限，默认 OP 拥有 |
@@ -157,7 +175,7 @@ server {
 
 推送代码、创建或更新 PR 时会自动运行 [GitHub Actions](https://github.com/haitang000/nAuth/actions/workflows/ci.yml)，也可以在 Actions 页面手动运行。流程使用 JDK 21 和 Node.js 24，检查脚本语法、编译两个版本的 Spigot API 目标、执行网页测试并用 MockBukkit 加载打包后的插件。通过后可从该次运行的 Artifacts 下载 JAR、含文档和配置示例的 ZIP 以及 SHA256SUMS。产物保留 14 天。
 
-使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。Bukkit 产物为 `build/libs/nAuth-1.2.1.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。代理产物为 `velocity/build/libs/nAuth-Velocity-1.2.1.jar`，字节码目标为 17。两端 JAR、配置示例和本说明一起打包为 `build/distributions/nAuth-1.2.1.zip`。
+使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。Bukkit 产物为 `build/libs/nAuth-1.3.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。代理产物为 `velocity/build/libs/nAuth-Velocity-1.3.0.jar`，字节码目标为 17。两端 JAR、配置示例和本说明一起打包为 `build/distributions/nAuth-1.3.0.zip`。
 
 - 默认构建用 Spigot 1.14 编译，再以 26.4.1 API 交叉编译，执行 `node --test test/auth.test.mjs`。另做过 1.16.5、1.18.2、1.20.6、1.21.11 和 26.1.2 API 编译检查。
 - `./gradlew.bat :velocity:test` 可单独运行代理事件测试，覆盖强制入口、命令和插件切服、踢出回退、外部转移、伪造消息、旧会话重放和错误配置。

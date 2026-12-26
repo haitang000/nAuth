@@ -93,11 +93,36 @@ export class Accounts {
     }
     const { password } = body;
     if (!account) return this.newPassword(password);
+    return this.verifyPassword(account, password);
+  }
+
+  async verifyPassword(account, password) {
+    if (!account) throw new Problem('账号不存在，请联系服主。', 409);
     if (typeof password !== 'string' || !password.length || password.length > 128)
       throw new Problem('请输入密码，最多 128 位。');
     const { hash } = await this.#derivePassword(password, account.salt);
     if (!timingSafeEqual(hash, account.password_hash)) throw new Problem('密码不正确。', 401);
     return { verifiedHash: hash, shortPassword: password.length < 10 };
+  }
+
+  // Re-read the hash in the same transaction that revokes all remembered devices.
+  changePassword(session, proof, replacement) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const account = this.lookup(session);
+      if (!account || !proof.verifiedHash || !timingSafeEqual(proof.verifiedHash, account.password_hash))
+        throw new Problem('密码已变化，请重新验证旧密码。', 401);
+      this.#replacePassword(session.uuid, replacement);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  #replacePassword(uuid, { salt, hash }) {
+    this.db.prepare('UPDATE accounts SET salt = ?, password_hash = ? WHERE uuid = ?').run(salt, hash, uuid);
+    this.forget(uuid);
   }
 
   // No await inside the transaction. Recheck identity and device after the game thread's reply.
@@ -118,9 +143,7 @@ export class Accounts {
           throw new Problem('登录凭据已失效，请重新登录。', 401);
         if (proof.replacement) {
           if (!verified || !proof.shortPassword) throw new Problem('请重新验证旧密码。', 401);
-          this.db.prepare('UPDATE accounts SET salt = ?, password_hash = ? WHERE uuid = ?')
-            .run(proof.replacement.salt, proof.replacement.hash, uuid);
-          this.forget(uuid);
+          this.#replacePassword(uuid, proof.replacement);
         }
         this.db.prepare('UPDATE accounts SET player = ?, last_login = ? WHERE uuid = ?').run(player, now, uuid);
       }

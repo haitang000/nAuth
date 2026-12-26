@@ -22,6 +22,7 @@ public class NAuth extends JavaPlugin implements Listener {
     private final SecureRandom random = new SecureRandom();
     private final Map<UUID, Player> verified = new ConcurrentHashMap<>();
     private final Map<UUID, Session> pending = new HashMap<>();
+    private final Map<UUID, PasswordChange> changes = new HashMap<>();
     private WebProcess web;
     private WaitingArea area;
     private LoginMaps maps;
@@ -30,6 +31,19 @@ public class NAuth extends JavaPlugin implements Listener {
     private String origin;
     private int timeout;
     private boolean ready;
+
+    private static final class PasswordChange {
+        final Player player;
+        final String token;
+        final long issued = System.currentTimeMillis();
+        final long expires;
+
+        PasswordChange(Player player, String token, int timeout) {
+            this.player = player;
+            this.token = token;
+            this.expires = issued + timeout * 1000L;
+        }
+    }
 
     private static final class Session {
         final Player player;
@@ -87,6 +101,7 @@ public class NAuth extends JavaPlugin implements Listener {
         if (maps != null) maps.close();
         if (web != null) web.close();
         pending.clear();
+        changes.clear();
         verified.clear();
     }
 
@@ -107,6 +122,8 @@ public class NAuth extends JavaPlugin implements Listener {
     private void notifyProxy(Player player, byte[] reply) {
         if (reply == null) return;
         try {
+            if (ready && player.getAddress() != null)
+                openWeb("GRANT", SessionMessage.passwordKey(reply), player, timeout * 1000L);
             player.sendPluginMessage(this, SessionMessage.CHANNEL, reply);
         } catch (RuntimeException ex) {
             getLogger().log(Level.WARNING, "无法通知 Velocity 放行玩家", ex);
@@ -126,6 +143,18 @@ public class NAuth extends JavaPlugin implements Listener {
         if (!ready || !web.alive()) e.disallow(PlayerLoginEvent.Result.KICK_OTHER, "验证服务尚未就绪，请稍后重试");
     }
 
+    private String nonce() {
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private void openWeb(String op, String token, Player player, long time) {
+        String name = Base64.getUrlEncoder().withoutPadding().encodeToString(player.getName().getBytes(StandardCharsets.UTF_8));
+        web.send(op + " " + token + " " + player.getUniqueId() + " " + name + " " + time + " "
+                + player.getAddress().getAddress().getHostAddress());
+    }
+
     @EventHandler(priority = EventPriority.LOWEST)
     public void join(PlayerJoinEvent e) {
         Player p = e.getPlayer();
@@ -136,9 +165,7 @@ public class NAuth extends JavaPlugin implements Listener {
         UUID uuid = p.getUniqueId();
         if (transfer != null) transfer.cancel(uuid);
         verified.remove(uuid);
-        byte[] nonce = new byte[32];
-        random.nextBytes(nonce);
-        Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
+        closeChange(changes.get(uuid));
         Session old = pending.get(uuid);
         if (old != null) reject(old, "连接已更新");
         Session s;
@@ -151,7 +178,7 @@ public class NAuth extends JavaPlugin implements Listener {
                 return;
             }
             if (maps.enabled()) point.setPitch(45);
-            s = new Session(p, encoder.encodeToString(nonce), timeout, area.new Stay(p, point));
+            s = new Session(p, nonce(), timeout, area.new Stay(p, point));
             pending.put(uuid, s);
             p.closeInventory();
             // Keep overlapping players out of each other's client-side collision simulation.
@@ -172,8 +199,7 @@ public class NAuth extends JavaPlugin implements Listener {
             return;
         }
         if (pending.get(uuid) != s) return;
-        web.send("OPEN " + s.token + " " + uuid + " " + encoder.encodeToString(p.getName().getBytes(StandardCharsets.UTF_8))
-                + " " + s.expires + " " + p.getAddress().getAddress().getHostAddress());
+        openWeb("OPEN", s.token, p, s.expires);
         p.sendMessage("§a[nAuth] §f请在 " + timeout + " 秒内完成网页验证。请勿转发链接。");
         s.qr = maps.prepare(loginUrl(s));
         prompt(s);
@@ -182,19 +208,48 @@ public class NAuth extends JavaPlugin implements Listener {
     private String loginUrl(Session s) { return origin + "/#" + s.token; }
 
     private void prompt(Session s) {
-        String url = loginUrl(s);
-        try {
-            ChatLink.show(s.player, url);
-        } catch (LinkageError | UnsupportedOperationException unsupported) {
-            s.player.sendMessage(url);
-        }
+        link(s.player, loginUrl(s), "【点击打开登录网页】");
         s.player.sendMessage("§7输入 /nauth 可重新显示链接");
+    }
+
+    private void link(Player player, String url, String label) {
+        try {
+            ChatLink.show(player, url, label);
+        } catch (LinkageError | UnsupportedOperationException unsupported) {
+            player.sendMessage(url);
+        }
+    }
+
+    private void closeChange(PasswordChange change) {
+        if (change != null && changes.remove(change.player.getUniqueId(), change) && web != null)
+            web.send("CLOSE " + change.token);
+    }
+
+    private void changePassword(Player player) {
+        if (!ready || !web.alive() || player.getAddress() == null) {
+            player.sendMessage("§c[nAuth] 验证服务暂不可用。");
+            return;
+        }
+        UUID uuid = player.getUniqueId();
+        PasswordChange old = changes.get(uuid);
+        if (old != null && System.currentTimeMillis() - old.issued < 3000) {
+            player.sendMessage("§e[nAuth] 请稍后再获取新链接。");
+            return;
+        }
+        closeChange(old);
+        if (transfer != null && transfer.cancel(uuid))
+            player.sendMessage("§e[nAuth] 已暂停自动跨服，改密后请使用 /nauth retry 前往目标服。");
+        PasswordChange change = new PasswordChange(player, nonce(), timeout);
+        changes.put(uuid, change);
+        openWeb("CHANGE", change.token, player, change.expires);
+        player.sendMessage("§a[nAuth] 请在 " + timeout + " 秒内打开网页修改密码。请勿分享链接或在聊天栏输入密码。");
+        link(player, origin + "/#" + change.token, "【点击修改密码】");
     }
 
     // Load the Spigot chat classes only when available on the server.
     private static final class ChatLink {
-        static void show(Player player, String url) {
-            TextComponent link = new TextComponent("【点击打开登录网页】");
+        static void show(Player player, String url, String label) {
+            TextComponent link = new TextComponent(label);
             link.setBold(true);
             link.setColor(net.md_5.bungee.api.ChatColor.AQUA);
             link.setUnderlined(true);
@@ -207,6 +262,7 @@ public class NAuth extends JavaPlugin implements Listener {
         Player p = e.getPlayer();
         UUID uuid = p.getUniqueId();
         if (verified.get(uuid) == p) {
+            closeChange(changes.get(uuid));
             verified.remove(uuid);
             if (transfer != null) transfer.cancel(uuid);
         }
@@ -248,6 +304,7 @@ public class NAuth extends JavaPlugin implements Listener {
             ready = false;
             web.close();
             web = null;
+            changes.clear();
             getLogger().severe("验证进程退出，暂停新玩家登录。请检查日志和配置并重启。");
             for (Session s : new ArrayList<>(pending.values())) reject(s, "验证服务暂不可用");
             pending.clear();
@@ -263,6 +320,17 @@ public class NAuth extends JavaPlugin implements Listener {
             String[] msg = line.split(" ");
             if (msg.length != 3) continue;
             UUID uuid = UUID.fromString(msg[1]);
+            if (msg[0].equals("CHECK_CHANGE") || msg[0].equals("CHANGED")) {
+                PasswordChange change = changes.get(uuid);
+                if (change == null || !change.token.equals(msg[2]) || change.expires <= System.currentTimeMillis()
+                        || !change.player.isOnline() || locked(change.player) || getServer().getPlayer(uuid) != change.player) continue;
+                if (msg[0].equals("CHECK_CHANGE")) web.send("ALLOW_CHANGE " + change.token);
+                else {
+                    changes.remove(uuid);
+                    change.player.sendMessage("§a[nAuth] 密码已修改，所有浏览器的免密登录已撤销。");
+                }
+                continue;
+            }
             if (msg[0].equals("FORGOT")) {
                 Player p = verified.get(uuid);
                 if (p != null) p.sendMessage("§a[nAuth] 已撤销所有浏览器的免密登录。");
@@ -286,6 +354,7 @@ public class NAuth extends JavaPlugin implements Listener {
         }
         long now = System.currentTimeMillis();
         boolean checkPoint = ++maintenance % 5 == 0;
+        if (checkPoint) changes.values().removeIf(change -> change.expires <= now);
         for (Session s : new ArrayList<>(pending.values())) {
             if (s.expires <= now) {
                 reject(s, "网页验证超时，请重新连接");
@@ -309,6 +378,12 @@ public class NAuth extends JavaPlugin implements Listener {
             return true;
         }
         Player p = (Player) sender;
+        if (args.length > 0 && "changepassword".equalsIgnoreCase(args[0])) {
+            if (locked(p)) p.sendMessage("§e[nAuth] 请先完成登录。");
+            else if (args.length != 1) p.sendMessage("§e请只输入 /nauth changepassword，密码请在网页中输入。");
+            else changePassword(p);
+            return true;
+        }
         Session s = pending.get(p.getUniqueId());
         if (s != null && s.player == p) prompt(s);
         else if (!locked(p) && args.length == 1 && "retry".equalsIgnoreCase(args[0])) {
@@ -322,7 +397,7 @@ public class NAuth extends JavaPlugin implements Listener {
         else if (!locked(p) && args.length == 1 && "forget".equalsIgnoreCase(args[0])) {
             if (ready) web.send("FORGET " + p.getUniqueId());
             else p.sendMessage("§c验证服务不可用");
-        } else p.sendMessage("§a[nAuth] 已登录。使用 /nauth forget 撤销所有浏览器的免密登录。");
+        } else p.sendMessage("§a[nAuth] 使用 /nauth changepassword 修改密码，/nauth forget 撤销免密登录。");
         return true;
     }
 }

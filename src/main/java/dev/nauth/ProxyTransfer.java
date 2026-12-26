@@ -75,9 +75,11 @@ final class ProxyTransfer implements AutoCloseable {
         }, delay));
     }
 
-    void cancel(UUID id) {
+    boolean cancel(UUID id) {
         BukkitTask task = tasks.remove(id);
-        if (task != null) task.cancel();
+        if (task == null) return false;
+        task.cancel();
+        return true;
     }
 
     @Override public void close() {

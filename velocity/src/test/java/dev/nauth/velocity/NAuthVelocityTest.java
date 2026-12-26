@@ -9,6 +9,7 @@ import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.ServerConnection;
 import com.velocitypowered.api.proxy.messages.ChannelRegistrar;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
+import com.sun.net.httpserver.HttpServer;
 import dev.nauth.protocol.SessionMessage;
 import net.kyori.adventure.text.Component;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static dev.nauth.velocity.NAuthVelocity.CHANNEL;
 import static org.junit.jupiter.api.Assertions.*;
@@ -133,6 +136,52 @@ class NAuthVelocityTest {
         plugin.disconnect(new DisconnectEvent(player, DisconnectEvent.LoginStatus.SUCCESSFUL_LOGIN));
         consume(new PluginMessageEvent(backend, player, CHANNEL, next));
         assertFalse(allowed(player, lobby));
+    }
+
+    @Test void passwordLinkOnlyAfterAuthenticationAndRevokedOnDisconnect() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> new PasswordLinks("http://example.com"));
+        var http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String origin = "http://127.0.0.1:" + http.getAddress().getPort();
+        var requests = new LinkedBlockingQueue<String>();
+        String token = "a".repeat(43);
+        http.createContext("/api/proxy-password", exchange -> {
+            try (exchange) {
+                String body = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                requests.add(exchange.getRequestHeaders().getFirst("Authorization") + " " + body);
+                exchange.sendResponseHeaders(200, token.length());
+                exchange.getResponseBody().write(token.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            }
+        });
+        http.start();
+        try {
+            Files.writeString(directory.resolve("config.properties"), "auth-server=auth\npublic-url=" + origin);
+            plugin = new NAuthVelocity(proxy, mock(Logger.class), directory);
+            plugin.initialize(new ProxyInitializeEvent());
+            byte[] pass = join();
+            String command = "nauth changepassword";
+            var local = new CommandExecuteEvent(player, command);
+            plugin.command(local);
+            assertTrue(local.getResult().isAllowed());
+            assertTrue(requests.isEmpty());
+            consume(new PluginMessageEvent(backend, player, CHANNEL, pass));
+            var other = mock(ServerConnection.class);
+            when(other.getServer()).thenReturn(lobby);
+            when(player.getCurrentServer()).thenReturn(Optional.of(other));
+            var remote = new CommandExecuteEvent(player, command);
+            plugin.command(remote);
+            assertFalse(remote.getResult().isAllowed());
+            String prefix = "Bearer " + SessionMessage.passwordKey(pass) + " {\"uuid\":\"" + id + "\",\"operation\":\"";
+            assertEquals(prefix + "open\"}", requests.poll(5, TimeUnit.SECONDS));
+            var link = ArgumentCaptor.forClass(Component.class);
+            verify(player, timeout(5000)).sendMessage(link.capture());
+            assertEquals(origin + "/#" + token, link.getValue().children().get(0).clickEvent().value());
+            plugin.disconnect(new DisconnectEvent(player, DisconnectEvent.LoginStatus.SUCCESSFUL_LOGIN));
+            assertEquals(prefix + "close\"}", requests.poll(5, TimeUnit.SECONDS));
+            plugin.command(new CommandExecuteEvent(player, command));
+            assertTrue(requests.isEmpty());
+        } finally {
+            http.stop(0);
+        }
     }
 
     @Test void noFallbackOnKickOrInvalidConfig() throws Exception {

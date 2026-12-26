@@ -24,11 +24,16 @@
         <fieldset>
           <label for="password">密码</label>
           <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="请输入密码">
+          <div id="changeRow" hidden>
+            <label for="replacement">新密码</label>
+            <input id="replacement" name="replacement" type="password" autocomplete="new-password" minlength="10" maxlength="128" placeholder="10–128 位" disabled>
+          </div>
           <div id="confirmRow" hidden>
             <label for="confirm">确认密码</label>
             <input id="confirm" type="password" autocomplete="new-password" maxlength="128" placeholder="再输入一次密码">
           </div>
         </fieldset>
+        <p id="changeNote" class="deviceNote" hidden>修改后，所有浏览器都需要重新输入密码。当前游戏连接不受影响。</p>
         <label class="remember"><input type="checkbox" id="remember" checked><span></span></label>
         <div class="feedback"><p id="error" role="alert"></p></div>
         <button type="submit">下一步 <span aria-hidden="true">→</span></button>

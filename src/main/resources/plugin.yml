@@ -5,8 +5,8 @@ api-version: '1.14'
 description: 网页账号绑定与本地 nCaptcha 验证
 commands:
   nauth:
-    description: 查看登录链接、重试跨服连接、撤销免密登录或设置验证点
-    usage: /nauth [forget|retry|setspawn]
+    description: 查看登录链接、修改密码、重试跨服连接、撤销免密登录或设置验证点
+    usage: /nauth [changepassword|forget|retry|setspawn]
 permissions:
   nauth.setspawn:
     description: 将脚下位置设为网页验证点

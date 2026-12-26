@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import { CaptchaError } from './ncaptcha/src/index.js';
 import { normalizeIp } from './ncaptcha/src/ip.js';
@@ -11,7 +11,7 @@ const publicFiles = new Map([
   ['/', 'index.html', 'text/html'], ['/app.js', 'app.js', 'text/javascript'],
   ['/style.css', 'style.css', 'text/css'], ['/valley.svg', 'valley.svg', 'image/svg+xml']
 ].map(([path, file, type]) => [path, { type, data: readFileSync(new URL('./public/' + file, import.meta.url)) }]));
-const expired = () => new Problem('链接已失效，请回到游戏重新连接。', 410);
+const expired = () => new Problem('链接已失效，请回到游戏重新获取链接。', 410);
 const nonce = () => randomBytes(32).toString('base64url');
 
 export function createApp({ accounts, captcha, origin, proxies = [], matchIp = true, days = 30, send }) {
@@ -22,6 +22,8 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('remember-days 应在 1 到 365 之间');
   const captchaHttp = createHttpHandler(captcha, { allowedOrigins: [origin], trustedProxies: proxies });
   const sessions = new Map();
+  const changes = new Map();
+  const proxyGrants = new Map();
   const limits = new Map();
 
   function check(s) {
@@ -31,15 +33,39 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
   function close(id) {
     const s = sessions.get(id);
     sessions.delete(id);
+    if (s?.changing && changes.get(s.uuid) === s) changes.delete(s.uuid);
     s?.wait?.reject(expired());
+  }
+
+  function openChange(session) {
+    const previous = changes.get(session.uuid);
+    if (previous) close(previous.id);
+    session.changing = true;
+    changes.set(session.uuid, session);
+    sessions.set(session.id, session);
+  }
+
+  function revokeProxy(uuid) {
+    proxyGrants.delete(uuid);
+    const change = changes.get(uuid);
+    if (change?.proxy) close(change.id);
   }
 
   function fromGame(line) {
     const [op, id, uuid, encoded, until, ip] = line.split(' ');
-    if (op === 'OPEN') {
+    if (op === 'OPEN' || op === 'CHANGE' || op === 'GRANT') {
       if (!/^[\w-]{43}$/.test(id) || !/^[a-f0-9-]{36}$/.test(uuid) || !isIP(ip) || !Number.isSafeInteger(+until)) return;
       const player = Buffer.from(encoded, 'base64url').toString('utf8');
-      sessions.set(id, { id, uuid, player, expires: +until, ip: normalizeIp(ip), attempts: 0 });
+      const session = { id, uuid, player, expires: +until, ip: normalizeIp(ip), attempts: 0 };
+      if (op === 'CHANGE') return openChange(session);
+      revokeProxy(uuid);
+      if (op === 'GRANT') {
+        proxyGrants.set(uuid, { ...session, timeout: +until, expires: Date.now() + 86400000 });
+      } else {
+        const previous = changes.get(uuid);
+        if (previous) close(previous.id);
+        sessions.set(id, session);
+      }
     } else if (op === 'CLOSE') {
       close(id);
     } else if (op === 'FORGET') {
@@ -78,10 +104,32 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
 
   const sweep = setInterval(() => {
     for (const s of sessions.values()) if (s.expires <= Date.now()) close(s.id);
+    for (const grant of proxyGrants.values()) if (grant.expires <= Date.now()) revokeProxy(grant.uuid);
     for (const [key, value] of limits) if (value.until <= Date.now()) limits.delete(key);
   }, 15000).unref();
 
-  async function verifyLogin(s, ip, action, body, cookie) {
+  // No player needs to remain connected to the login backend to carry plugin messages.
+  async function proxyPassword(req, res) {
+    const bearer = req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1];
+    if (!bearer || req.headers.origin !== undefined) throw new Problem('无效的代理请求。', 403);
+    const { uuid, operation } = await readJson(req, 512);
+    const grant = proxyGrants.get(uuid);
+    if (!grant || grant.expires <= Date.now() || !timingSafeEqual(Buffer.from(bearer), Buffer.from(grant.id)))
+      throw new Problem('代理会话已失效。', 403);
+    if (operation === 'close') {
+      revokeProxy(uuid);
+      return res.writeHead(204).end();
+    }
+    if (operation !== 'open') throw new Problem('无效的代理请求。');
+    throttle('link:' + uuid, 10);
+    const id = nonce();
+    openChange({ id, uuid, player: grant.player, ip: grant.ip, attempts: 0, proxy: true,
+      expires: Math.min(grant.expires, Date.now() + grant.timeout) });
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end(id);
+  }
+
+  async function verifyCaptcha(s, ip, action, body) {
     throttle('login:' + s.uuid, 8);
     s.attempts++;
     const binding = s.binding;
@@ -90,6 +138,10 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
         !await captcha.consumeToken({ ...binding, token: body.token }))
       throw new Problem('人机验证无效或已过期，请重新验证。', 403);
     check(s);
+  }
+
+  async function verifyLogin(s, ip, action, body, cookie) {
+    await verifyCaptcha(s, ip, action, body);
     const proof = await accounts.prepare(s, body, cookie);
     check(s);
     const remember = body.remember === true;
@@ -99,6 +151,19 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
       return { reminder: s.reminder.id };
     }
     return { proof, remember };
+  }
+
+  async function changePassword(s, ip, body) {
+    await verifyCaptcha(s, ip, 'change_password', body);
+    const proof = await accounts.verifyPassword(accounts.lookup(s), body.oldPassword);
+    check(s);
+    if (body.oldPassword === body.newPassword) throw new Problem('新密码不能与旧密码相同。');
+    const replacement = await accounts.newPassword(body.newPassword);
+    if (!s.proxy) await ask(s, 'CHECK_CHANGE', 'ALLOW_CHANGE');
+    check(s);
+    accounts.changePassword(s, proof, replacement);
+    close(s.id);
+    if (!s.proxy) send('CHANGED ' + s.uuid + ' ' + s.id);
   }
 
   async function completeReminder(s, ip, body) {
@@ -123,9 +188,10 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
       res.writeHead(200, { 'Content-Type': file.type + '; charset=utf-8' });
       return res.end(file.data);
     }
+    if (req.method === 'POST' && req.url === '/api/proxy-password') return proxyPassword(req, res);
     if (req.method === 'POST' && req.headers.origin !== origin) throw new Problem('请求来源无效。', 403);
     if (req.url.startsWith('/captcha/') && await captchaHttp(req, res)) return;
-    if (req.method !== 'POST' || !['/api/session', '/api/intent', '/api/login', '/api/password'].includes(req.url))
+    if (req.method !== 'POST' || !['/api/session', '/api/intent', '/api/login', '/api/password', '/api/change-password'].includes(req.url))
       throw new Problem('页面不存在。', 404);
     const ip = getClientIp(req, proxies);
     throttle('ip:' + ip, 90);
@@ -138,15 +204,19 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
     const name = (secure ? '__Host-' : '') + 'nauth_' + s.uuid;
     const cookie = req.headers.cookie?.split(';').map(v => v.trim()).find(v => v.startsWith(name + '='))?.slice(name.length + 1);
     const account = accounts.lookup(s);
-    const action = account ? 'login' : 'bind';
+    const action = s.changing ? 'change_password' : account ? 'login' : 'bind';
+    if (s.changing && !account) throw new Problem('账号不存在，请联系服主。', 409);
     if (req.url === '/api/session') {
-      const trusted = account && accounts.trusted(s.uuid, cookie);
+      const trusted = !s.changing && account && accounts.trusted(s.uuid, cookie);
       return sendJson(res, 200, { player: s.player, action, remaining: s.expires - Date.now(),
         remembered: Boolean(trusted), days });
     }
-    if (s.busy) throw new Problem('正在处理登录，请稍候。', 409);
+    if (req.url !== '/api/intent' && Boolean(s.changing) !== (req.url === '/api/change-password'))
+      throw new Problem('此链接无法用于该操作。', 403);
+    if (s.busy) throw new Problem('正在处理，请稍候。', 409);
     const continuing = req.url === '/api/password';
-    if (!continuing && s.attempts >= 5) throw new Problem('尝试次数过多，请重新连接游戏。', 429);
+    if (!continuing && s.attempts >= 5)
+      throw new Problem(s.changing ? '尝试次数过多，请稍后重新获取改密链接。' : '尝试次数过多，请重新连接游戏。', 429);
     s.busy = true;
     try {
       if (req.url === '/api/intent') {
@@ -154,6 +224,11 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
         s.binding = { ip, action, sessionId: s.id, intentId: nonce() };
         const { intent } = await captcha.createIntent(s.binding);
         return sendJson(res, 200, { intent });
+      }
+      if (s.changing) {
+        await changePassword(s, ip, body);
+        res.setHeader('Set-Cookie', name + '=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict' + (secure ? '; Secure' : ''));
+        return sendJson(res, 200, { ok: true });
       }
       const result = continuing ? await completeReminder(s, ip, body) : await verifyLogin(s, ip, action, body, cookie);
       if (result.reminder) return sendJson(res, 200, { reminder: result.reminder });

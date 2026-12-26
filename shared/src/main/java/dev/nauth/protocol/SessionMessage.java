@@ -1,6 +1,10 @@
 package dev.nauth.protocol;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
 import java.util.UUID;
 
 /** Version 1. The nonce belongs to one backend connection and never enters the browser. */
@@ -11,6 +15,17 @@ public final class SessionMessage {
     private static final int LENGTH = 2 + 16 + NONCE_BYTES;
 
     private SessionMessage() {}
+
+    /** A separate server-to-server credential, never used as a browser ticket. */
+    public static String passwordKey(byte[] pass) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update("nauth:password:v1".getBytes(StandardCharsets.US_ASCII));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest(pass));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
 
     public static byte[] challenge(UUID player, byte[] nonce) {
         if (nonce.length != NONCE_BYTES) throw new IllegalArgumentException("Invalid nonce length");
