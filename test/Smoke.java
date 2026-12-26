@@ -279,7 +279,26 @@ public class Smoke {
             if (!sword.equals(p.getInventory().getItemInMainHand()) || !shield.equals(p.getInventory().getItemInOffHand()))
                 throw new AssertionError("hands not restored on quit");
             Thread.sleep(150);
-            if(http.send(request,HttpResponse.BodyHandlers.ofString()).statusCode()!=410) throw new AssertionError("stale link");
+            var diagnostics = new java.util.concurrent.LinkedBlockingQueue<String>();
+            var handler = new java.util.logging.Handler() {
+                public void publish(java.util.logging.LogRecord record) {
+                    if (record.getMessage().contains("RayID=")) diagnostics.add(record.getMessage());
+                }
+                public void flush() {}
+                public void close() {}
+            };
+            plugin.getLogger().addHandler(handler);
+            try {
+                var expired = http.send(request, HttpResponse.BodyHandlers.ofString());
+                if (expired.statusCode()!=410) throw new AssertionError("stale link");
+                String id = expired.headers().firstValue("X-Ray-ID").orElseThrow();
+                String logged = diagnostics.poll(3, java.util.concurrent.TimeUnit.SECONDS);
+                if (!id.matches("[a-f0-9]{16}") || !expired.body().contains(id) || logged == null
+                        || !logged.contains("RayID=" + id + " path=/api/session status=410") || logged.contains(token.toString()))
+                    throw new AssertionError("RayID missing from Bukkit log or unsafe session data");
+            } finally {
+                plugin.getLogger().removeHandler(handler);
+            }
             if (p.hasPotionEffect(PotionEffectType.BLINDNESS) || p.getWalkSpeed()!=.31f
                     || p.getFlySpeed()!=.12f || !p.isCollidable()) throw new AssertionError("quit cleanup");
             if (!p.reconnect()) throw new AssertionError("reconnect failed");

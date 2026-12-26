@@ -21,8 +21,9 @@ async function setup(t, captchaConfig = { ...captchaOptions(), enabled: false, m
   const path = join(dir, 'test.sqlite');
   const accounts = new Accounts(path);
   // Integration tests exercise the real intent/token store. Only tests omit the human challenge.
-  const messages = [];
-  const { server, fromGame, captcha } = createApp({ accounts, captchaConfig, allowRegistration, origin, proxies: ['127.0.0.1'], send(line) {
+  const messages = [], logs = [];
+  const { server, fromGame, captcha } = createApp({ accounts, captchaConfig, allowRegistration, origin,
+    logError: line => logs.push(line), proxies: ['127.0.0.1'], send(line) {
     messages.push(line);
     const [op,, id] = line.split(' ');
     if (op === 'CHECK') fromGame('COMMIT ' + id);
@@ -65,8 +66,44 @@ async function setup(t, captchaConfig = { ...captchaOptions(), enabled: false, m
     assert.ok(token);
     return token;
   }
-  return { uuid, path, accounts, fromGame, open, post, mint, messages, base };
+  return { uuid, path, accounts, fromGame, open, post, mint, messages, logs, base };
 }
+
+test('RayID 关联登录、验证码和浏览器报错，忽略外部编号、不泄露凭据', async t => {
+  const { open, post, logs, messages, accounts } = await setup(t, captchaOptions());
+  const ticket = open(), forged = 'deadbeefdeadbeef';
+  const sensitive = { ticket, token: 'private-token', password: 'private-password', rayId: forged };
+  const ok = await post('/api/session', { ticket });
+  assert.equal(ok.body.rayId, undefined);
+  assert.equal(ok.headers['x-ray-id'], undefined);
+  assert.deepEqual(logs, []);
+  const ids = new Set();
+  async function expectTrace(path, data, status, reason) {
+    const result = await post(path, data, 'private-cookie', { 'x-ray-id': forged });
+    const id = result.body.rayId;
+    assert.equal(result.status, status);
+    assert.match(id, /^[a-f0-9]{16}$/);
+    assert.equal(result.headers['x-ray-id'], id);
+    assert.equal(ids.has(id), false);
+    ids.add(id);
+    assert.equal(logs.length, ids.size);
+    assert.ok(logs.at(-1).includes('RayID=' + id + ' path=' + path.split('?')[0] + ' status=' + status));
+    assert.match(logs.at(-1), reason);
+    return result.body;
+  }
+  await expectTrace('/api/session', { ticket: newTicket() }, 410, /链接已失效/);
+  await expectTrace('/api/login', sensitive, 403, /人机验证无效/);
+  const pow = await expectTrace('/captcha/v1/pow?action=private-query', { action: 'bind' }, 403, /INTENT_REQUIRED/);
+  assert.equal(pow.code, 'INTENT_REQUIRED');
+  await expectTrace('/api/client-error', { ticket, code: 'CLICK_REQUIRED' }, 200, /CLICK_REQUIRED/);
+  await expectTrace('/api/client-error', { ticket, code: 'private-message\nforged' }, 400, /无效/);
+  accounts.lookup = () => { throw new Error('private-exception'); };
+  const internal = await expectTrace('/api/session', sensitive, 500, /INTERNAL_ERROR/);
+  assert.doesNotMatch(JSON.stringify(internal), /private-/);
+  assert.doesNotMatch(logs.join(''), /private-|deadbeef|[\r\n]/);
+  assert.ok(!logs.join('').includes(ticket));
+  assert.deepEqual(messages, []);
+});
 
 test('暂停注册时仅允许已有账号登录或找回密码', async t => {
   const { accounts, uuid, open, post, mint, messages } = await setup(t, undefined, false);
@@ -170,19 +207,27 @@ async function legacyAccount(t, password = 'small') {
   return { ...app, login };
 }
 
-test('输错密码后跨链接、改密和重启共享冷却，免密设备和管理员重置仍可用', async t => {
-  const { accounts, path, uuid, open, login, post, mint } = await legacyAccount(t, 'old');
+test('输错密码和冷却不分配 RayID，跨链接、改密和重启共享冷却，免密设备和管理员重置仍可用', async t => {
+  const { accounts, path, uuid, open, login, post, mint, logs } = await legacyAccount(t, 'old');
   const identity = { uuid, player: 'Juniper' };
   const device = accounts.commit(identity, await accounts.prepare(identity, { password: 'old' }), null, true, 1);
   const ticket = open();
   assert.equal((await post('/api/login', { ticket, password: 'bad' })).status, 403);
   assert.equal(accounts.db.prepare('SELECT count(*) n FROM password_failures').get().n, 0);
-  for (let i = 0; i < 4; ++i) assert.equal((await login(ticket, 'bad')).status, 401);
+  const count = logs.length;
+  for (let i = 0; i < 4; ++i) {
+    const wrong = await login(ticket, 'bad');
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.rayId, undefined);
+    assert.equal(wrong.headers['x-ray-id'], undefined);
+  }
   const change = open(uuid, 'Juniper', 180000, 'CHANGE');
   const blocked = await post('/api/change-password', {
     ticket: change, oldPassword: 'wrong', newPassword: 'new-password', token: await mint(change, 'change_password')
   });
   assert.equal(blocked.status, 429);
+  assert.equal(blocked.body.rayId, undefined);
+  assert.equal(blocked.headers['x-ray-id'], undefined);
   assert.equal(Number(blocked.headers['retry-after']), blocked.body.retryAfter);
   assert.ok(blocked.body.retryAfter > 0 && blocked.body.retryAfter <= 15);
   const next = open();
@@ -196,6 +241,7 @@ test('输错密码后跨链接、改密和重启共享冷却，免密设备和�
   const again = await login(next, 'bad');
   assert.equal(again.status, 429);
   assert.ok(again.body.retryAfter > 15 && again.body.retryAfter <= 30);
+  assert.equal(logs.length, count);
   accounts.resetPassword(uuid);
   assert.equal(accounts.passwordRetryAfter(uuid), 0);
   assert.equal(accounts.trusted(uuid, device), false);
@@ -316,8 +362,13 @@ test('主动改密要求旧密码和专用人机验证，不接受免密凭据�
   assert.equal((await post(path, valid, cookie)).status, 403);
   const token = () => mint(ticket, 'change_password');
   assert.equal((await post(path, { ticket, newPassword, useDevice: true, token: await token() }, cookie)).status, 400);
-  assert.equal((await post(path, { ...valid, oldPassword: 'wrong', token: await token() }, cookie)).status, 401);
-  assert.equal((await post(path, { ...valid, newPassword: oldPassword, token: await token() })).status, 400);
+  const wrong = await post(path, { ...valid, oldPassword: 'wrong', token: await token() }, cookie);
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.body.rayId, undefined);
+  assert.equal(wrong.headers['x-ray-id'], undefined);
+  const unchanged = await post(path, { ...valid, newPassword: oldPassword, token: await token() });
+  assert.equal(unchanged.status, 400);
+  assert.equal(unchanged.body.rayId, undefined);
   assert.deepEqual(messages, []);
   assert.ok(accounts.trusted(uuid, cookie.split('=')[1]));
   const updated = await post(path, { ...valid, token: await token() }, cookie);
@@ -495,9 +546,16 @@ test('登录表单使用提交按钮，组件脚本、样式和 Worker 均可从
   assert.ok((await post('/favicon.ico')).body.startsWith('\x00\x00\x01\x00\x02\x00'));
   assert.equal((await post('/apple-touch-icon.png')).body.slice(1, 4), 'PNG');
   for (const path of ['/style.css', '/app.js', '/valley.svg', '/captcha/assets/captcha.js?v=417ea44',
-    '/captcha/assets/1e2827f/captcha.js', folder + 'captcha.js', folder + 'captcha.css', folder + 'pow-worker.js']) {
+    '/captcha/assets/1e2827f/captcha.js', '/captcha/assets/f1f69ae1/captcha.js',
+    folder + 'captcha.js', folder + 'captcha.css', folder + 'pow-worker.js']) {
     assert.equal((await post(path)).status, 200);
   }
+  const compressed = await post(folder + 'captcha.js', undefined, '', { 'accept-encoding': 'gzip' });
+  assert.equal(compressed.headers['content-encoding'], 'gzip');
+  assert.match(compressed.headers.vary, /Accept-Encoding/);
+  const plain = await post(folder + 'captcha.js', undefined, '', { 'accept-encoding': 'gzip;q=0' });
+  assert.equal(plain.status, 200);
+  assert.equal(plain.headers['content-encoding'], undefined);
 });
 
 for (const mode of ['strict', 'puzzle']) test(mode + ' 发题并拒绝伪造令牌', async t => {

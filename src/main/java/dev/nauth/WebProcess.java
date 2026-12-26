@@ -41,8 +41,20 @@ final class WebProcess implements AutoCloseable {
                 config.getString("private-puzzles", ""), Boolean.toString(config.getBoolean("match-player-ip", true)),
                 config.getString("captcha-mode", "click"), Boolean.toString(config.getBoolean("allow-registration", true)));
         pb.directory(data.toFile());
-        pb.redirectError(ProcessBuilder.Redirect.INHERIT);
         child = pb.start();
+        // Keep diagnostics off the login protocol pipe and include RayIDs in the server's own log.
+        java.util.logging.Logger logger = plugin.getLogger();
+        startThread("nAuth-diagnostics", () -> {
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(child.getErrorStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = in.readLine()) != null) {
+                    if (line.startsWith("[nAuth] RayID=")) logger.warning(line.substring("[nAuth] ".length()));
+                    else System.err.println(line);
+                }
+            } catch (IOException ignored) {
+                if (!closed) logger.warning("验证进程的诊断日志流已关闭。");
+            }
+        });
         writer = startThread("nAuth-write", () -> {
             try (BufferedWriter out = new BufferedWriter(new OutputStreamWriter(child.getOutputStream(), StandardCharsets.UTF_8))) {
                 while (!closed) {

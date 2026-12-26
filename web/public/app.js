@@ -82,6 +82,7 @@ async function api(path, data = {}, signal) {
   const result = await response.json();
   if (!response.ok) {
     const error = new Error(result.error || '请求失败，请稍后重试。');
+    error.rayId = result.rayId;
     error.status = response.status;
     error.retryAfter = result.retryAfter;
     error.reopen = result.reopen;
@@ -89,6 +90,41 @@ async function api(path, data = {}, signal) {
   }
   return result;
 }
+
+const trace = $('#trace'), reference = $('#trace code'), copy = $('#trace button');
+let traceVersion = 0;
+function clearTrace() {
+  traceVersion++;
+  trace.hidden = true;
+  reference.textContent = '';
+  copy.textContent = '复制';
+}
+async function showTrace(error) {
+  clearTrace();
+  const version = traceVersion;
+  let rayId = error.rayId;
+  // A local failure has no server response. Report only a category, never input values or browser messages.
+  if (!rayId && !error.status && /^[\w-]{43}$/.test(ticket)) {
+    try {
+      const code = typeof error.code === 'string' ? error.code : 'NETWORK_ERROR';
+      ({ rayId } = await api('client-error', { code }, AbortSignal.timeout(3000)));
+    } catch { return; }
+  }
+  if (version !== traceVersion || !/^[a-f0-9]{16}$/.test(rayId)) return;
+  reference.textContent = rayId;
+  trace.hidden = false;
+}
+copy.onclick = async () => {
+  const version = traceVersion;
+  try {
+    await navigator.clipboard.writeText(reference.textContent);
+    if (version === traceVersion) copy.textContent = '已复制';
+  } catch {
+    if (version !== traceVersion) return;
+    window.getSelection()?.selectAllChildren(reference);
+    copy.textContent = '请手动复制';
+  }
+};
 
 // Run the request in parallel with the pixel wave. Only the visual transition
 // waits for a minimum duration, never the server's authorization.
@@ -134,7 +170,7 @@ function drawCheckmark() {
   }
 }
 
-function finish(title, message, success = false) {
+function finish(title, message, success = false, error) {
   if (done) return;
   done = true;
   clearInterval(timer);
@@ -147,6 +183,8 @@ function finish(title, message, success = false) {
   $('#result p').textContent = message;
   slide(result);
   widget?.destroy();
+  if (error) void showTrace(error);
+  else clearTrace();
   form.reset();
   passwordReminder.reset();
   result.focus({ preventScroll: true });
@@ -177,6 +215,7 @@ async function start() {
     } else if (next.disabled) {
       next.disabled = false;
       $('#error').textContent = '';
+      clearTrace();
     }
   }
   const updateClock = () => {
@@ -247,6 +286,7 @@ async function start() {
 
   async function completeReminder(choice) {
     if (done || submitting || current !== passwordReminder || !reminder) return;
+    clearTrace();
     const change = choice === 'change';
     const data = { reminder, choice };
     if (change) {
@@ -264,7 +304,8 @@ async function start() {
       finish(change ? '密码已修改' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
     } catch (error) {
       if (done) return;
-      if ([401, 403, 410].includes(error.status)) return finish('请重新登录', error.message);
+      if ([401, 403, 410].includes(error.status)) return finish('请重新登录', error.message, false, error);
+      void showTrace(error);
       showReminder(error.status ? error.message : '连接失败，请检查网络后重试。');
     } finally {
       submitting = false;
@@ -310,8 +351,8 @@ async function start() {
       finish(resetting ? '密码已重置' : bind ? '注册成功' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
     } catch (error) {
       if (done) return;
-      if (error.reopen) return finish('请稍后重试', error.message);
-      if (error.status === 410) return finish('链接已失效', changing ? retryChange : error.message);
+      if (error.reopen) return finish('请稍后重试', error.message, false, error);
+      if (error.status === 410) return finish('链接已失效', changing ? retryChange : error.message, false, error);
       clock.hidden = false;
       widget.reset();
       if (error.retryAfter) retryAt = Date.now() + error.retryAfter * 1000;
@@ -320,6 +361,7 @@ async function start() {
         $('#password').value = '';
       }
       $('#error').textContent = error.status ? error.message : '连接失败，请检查网络后重试。';
+      void showTrace(error);
       updateCooldown();
       slide(form);
       (useDevice ? next : $('#password')).focus({ preventScroll: true });
@@ -330,6 +372,7 @@ async function start() {
 
   function validCredentials() {
     if (done || submitting || current !== form || next.disabled) return false;
+    clearTrace();
     $('#error').textContent = '';
     if (!form.reportValidity()) return false;
     if (changing && $('#replacement').value === $('#password').value) {
@@ -353,6 +396,7 @@ async function start() {
   $('#switch').onclick = () => {
     if (done || submitting || current !== form || !useDevice) return;
     const before = form.getBoundingClientRect().height;
+    clearTrace();
     widget.reset();
     $('#error').textContent = '';
     switchToPassword();
@@ -375,8 +419,9 @@ async function start() {
     intent: async signal => (await api('intent', {}, signal)).intent,
     onSuccess: submitVerified,
     onError(error) {
-      if (error.status === 410 && current === form)
-        finish('链接已失效', changing ? retryChange : error.message);
+      if (done || current !== form) return;
+      if (error.status === 410) return finish('链接已失效', changing ? retryChange : error.message, false, error);
+      void showTrace(error);
     }
   });
   slide(form);
@@ -385,4 +430,4 @@ async function start() {
   updateClock();
 }
 
-start().catch(error => finish('暂时无法验证', error.status ? error.message : '请检查网络，然后在游戏中输入 /nauth 重新打开链接。'));
+start().catch(error => finish('暂时无法验证', error.status ? error.message : '请检查网络，然后在游戏中输入 /nauth 重新打开链接。', false, error));

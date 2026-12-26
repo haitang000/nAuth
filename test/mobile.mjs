@@ -12,20 +12,25 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' 移动端单击�
   });
   page.setDefaultTimeout(8000);
   const submissions = [];
+  const id = 'abcdef0123456789', localId = '1111222233334444';
   await page.route('**/*', route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/session') return route.fulfill({ json: {
       action: 'bind', player: 'Tester', captchaMode: 'click', days: 30, remaining: 180000
     } });
     if (path === '/api/intent') return route.fulfill({ json: { intent: 'a'.repeat(64) + '.' + 'b'.repeat(64) } });
+    if (path === '/api/client-error') {
+      assert.deepEqual(route.request().postDataJSON(), { ticket: 'a'.repeat(43), code: 'CLICK_REQUIRED' });
+      return route.fulfill({ json: { rayId: localId } });
+    }
     if (path === '/captcha/v1/pow') return route.fulfill({ json: {
       mode: 'click', minSolveMs: 0, expiresInMs: 60000, bits: 0, prefix: 'test'
     } });
     if (path === '/captcha/v1/verify') {
       submissions.push(route.request().postDataJSON());
-      return route.fulfill({ status: 403, json: { error: '测试到此结束' } });
+      return route.fulfill({ status: 403, json: { error: '测试到此结束', rayId: id } });
     }
-    const asset = path.match(/^\/captcha\/assets\/[0-9a-f]+\/(captcha\.(?:css|js))$/);
+    const asset = path.match(/^\/captcha\/assets\/[0-9a-f]+\/(captcha\.(?:css|js)|pow-worker\.js)$/);
     const file = asset ? 'ncaptcha/dist/' + asset[1] : 'public/' + (path === '/' ? 'index.html' : path.slice(1));
     return route.fulfill({ path: fileURLToPath(new URL('../web/' + file, import.meta.url)) });
   });
@@ -33,6 +38,7 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' 移动端单击�
   await page.locator('#password').fill('mobile-test-only');
   await page.locator('#confirm').fill('mobile-test-only');
   const submit = page.locator('#submit');
+  assert.ok(await page.locator('#trace').isHidden());
   // Playwright tap() has no hold duration. Keep the two events in separate WebKit timer ticks.
   await submit.evaluate(button => button.addEventListener('touchstart', () => {
     const start = performance.now();
@@ -43,6 +49,7 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' 移动端单击�
     const before = submissions.length;
     await activate();
     await feedback.filter({ hasText: /测试到此结束|轻触|聚焦/ }).waitFor();
+    await page.locator('#trace code').filter({ hasText: expected ? id : localId }).waitFor();
     if (!expected) {
       assert.match(await feedback.textContent(), /轻触/);
       assert.equal(submissions.length, before);
@@ -70,4 +77,12 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' 移动端单击�
   }, { capture: true, once: true }));
   await check(() => submit.tap(), null);
   await check(() => submit.tap(), 'touch');
+  await page.locator('#confirm').fill('another-test-password');
+  await submit.tap();
+  await page.locator('#error').filter({ hasText: '不一致' }).waitFor();
+  assert.ok(await page.locator('#trace').isHidden());
+  await page.route('**/api/session', route => route.fulfill({ status: 410, json: { error: '链接已失效', rayId: id } }));
+  await page.goto('https://nauth.test/?expired#' + 'b'.repeat(43));
+  await page.locator('#result').filter({ hasText: '链接已失效' }).waitFor();
+  assert.equal(await page.locator('#trace code').textContent(), id);
 });

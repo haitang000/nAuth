@@ -109,6 +109,12 @@ button:disabled { opacity: .55; cursor: wait }
   .pixels i { animation: none }
   button:enabled:active { transform: none }
 }
+#trace {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0 7px;
+  margin-top: 12px; padding: 2px 8px; font-size: 12px; background: #eff5ed; color: #516861;
+}
+#trace code { user-select: all; font-size: 13px; color: #15362f }
+#trace button { min-height: 32px; padding-inline: 5px }
 footer { margin-top: 22px; border-top: 1px solid #e1e8e2; padding-top: 16px; font-size: 12px; text-align: center; color: #60726b }
 .captcha-credit {
   grid-row: 3; align-self: end; display: flex; align-items: center; gap: 7px; margin-top: 22px;

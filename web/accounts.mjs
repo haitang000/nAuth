@@ -15,6 +15,9 @@ export class Problem extends Error {
   }
 }
 
+// Routine input errors and password cooldowns do not need a diagnostic reference.
+export class PasswordProblem extends Problem {}
+
 export class Accounts {
   constructor(path) {
     this.db = new DatabaseSync(path);
@@ -136,7 +139,7 @@ export class Accounts {
 
   newPassword(password) {
     if (typeof password !== 'string' || password.length < 10 || password.length > 128)
-      throw new Problem('密码需 10–128 位。');
+      throw new PasswordProblem('密码需 10–128 位。');
     return this.#derivePassword(password);
   }
 
@@ -146,8 +149,8 @@ export class Accounts {
       if (account.reset_expires <= Date.now()) throw new Problem('重置码已过期，请联系管理员重新签发。', 410);
       const code = typeof body.resetCode === 'string' ? body.resetCode.trim() : '';
       if (!code || !timingSafeEqual(Buffer.from(digest(code)), Buffer.from(account.reset_digest)))
-        throw new Problem('重置码不正确。', 401);
-      if (code === body.newPassword) throw new Problem('请勿将重置码用作新密码。');
+        throw new PasswordProblem('重置码不正确。', 401);
+      if (code === body.newPassword) throw new PasswordProblem('请勿将重置码用作新密码。');
       return { resetDigest: account.reset_digest, replacement: await this.newPassword(body.newPassword) };
     }
     if (body.useDevice === true) {
@@ -163,13 +166,13 @@ export class Accounts {
     if (!account) throw new Problem('账号不存在，请联系服主。', 409);
     if (account.reset_digest) throw new Problem('密码已重置，请重新连接游戏。', 410);
     if (typeof password !== 'string' || !password.length || password.length > 128)
-      throw new Problem('请输入密码，最多 128 位。');
+      throw new PasswordProblem('请输入密码，最多 128 位。');
     this.#checkCooldown(account.uuid);
     const { hash } = await this.#derivePassword(password, account.salt);
     if (!timingSafeEqual(hash, account.password_hash)) {
       this.#failedPassword(account);
       this.#checkCooldown(account.uuid);
-      throw new Problem('密码不正确。', 401);
+      throw new PasswordProblem('密码不正确。', 401);
     }
     return { verifiedHash: hash, shortPassword: password.length < 10 };
   }
@@ -177,7 +180,7 @@ export class Accounts {
   #checkCooldown(uuid) {
     const retryAfter = this.passwordRetryAfter(uuid);
     if (!retryAfter) return;
-    const error = new Problem('密码错误次数过多，请在 ' + retryAfter + ' 秒后重试。', 429);
+    const error = new PasswordProblem('密码错误次数过多，请在 ' + retryAfter + ' 秒后重试。', 429);
     error.retryAfter = retryAfter;
     throw error;
   }

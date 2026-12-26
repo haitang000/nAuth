@@ -6,7 +6,7 @@ import { CaptchaError, createCaptcha } from './ncaptcha/src/index.js';
 import { captchaOptions } from './captcha-options.mjs';
 import { normalizeIp } from './ncaptcha/src/ip.js';
 import { createHttpHandler, getClientIp, readJson, sendJson } from './ncaptcha/src/http.js';
-import { Problem } from './accounts.mjs';
+import { PasswordProblem, Problem } from './accounts.mjs';
 
 const publicFiles = new Map([
   ['/', 'index.html', 'text/html'], ['/app.js', 'app.js', 'text/javascript'],
@@ -17,9 +17,13 @@ const publicFiles = new Map([
 ].map(([path, file, type]) => [path, { type, data: readFileSync(new URL('./public/' + file, import.meta.url)) }]));
 const expired = () => new Problem('链接已失效，请回到游戏重新获取链接。', 410);
 const nonce = () => randomBytes(32).toString('base64url');
+const browserErrors = new Set(['CLICK_REQUIRED', 'CLIENT_ERROR', 'REQUEST_TIMEOUT', 'CHALLENGE_EXPIRED',
+  'TOKEN_EXPIRED', 'NETWORK_ERROR']);
+const tracedPath = /^\/(?:api\/(?:session|intent|login|change-password|password|proxy-password|client-error)|captcha\/v1\/(?:pow|verify|challenge|cancel|compat|intent|reputation|siteverify))$/;
 
 export function createApp({
-  accounts, captchaConfig = captchaOptions(), origin, proxies = [], matchIp = true, allowRegistration = true, days = 30, send
+  accounts, captchaConfig = captchaOptions(), origin, proxies = [], matchIp = true, allowRegistration = true, days = 30, send,
+  logError = console.error
 }) {
   const url = new URL(origin);
   const secure = url.protocol === 'https:';
@@ -27,12 +31,28 @@ export function createApp({
     throw new Error('public-url 需要独立的 HTTPS 来源，HTTP 只允许本机调试');
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('remember-days 应在 1 到 365 之间');
   const captcha = createCaptcha(captchaConfig);
-  const captchaHttp = createHttpHandler(captcha, { allowedOrigins: [origin], trustedProxies: proxies });
+  const captchaHttp = createHttpHandler(captcha, { allowedOrigins: [origin], trustedProxies: proxies, propagateErrors: true });
   const trustedProxies = new Set(proxies.map(normalizeIp));
   const sessions = new Map();
   const changes = new Map();
   const proxyGrants = new Map();
   const limits = new Map();
+
+  // Only return IDs actually written to the diagnostic stream. Bound public error logging independently of login limits.
+  let budget = 120, lastRefill = performance.now();
+  function trace(req, res, status, reason) {
+    const path = req.url.split('?', 1)[0];
+    if (!tracedPath.test(path)) return;
+    const now = performance.now();
+    budget = Math.min(120, budget + (now - lastRefill) / 200);
+    lastRefill = now;
+    if (budget < 1) return;
+    budget--;
+    const rayId = randomBytes(8).toString('hex');
+    logError('[nAuth] RayID=' + rayId + ' path=' + path + ' status=' + status + ' reason=' + reason);
+    res.setHeader('X-Ray-ID', rayId);
+    return rayId;
+  }
 
   function clientIp(req) {
     const peer = normalizeIp(req.socket.remoteAddress ?? '');
@@ -193,7 +213,7 @@ export function createApp({
     await verifyCaptcha(s, ip, 'change_password', body);
     const proof = await accounts.verifyPassword(accounts.lookup(s), body.oldPassword);
     check(s);
-    if (body.oldPassword === body.newPassword) throw new Problem('新密码不能与旧密码相同。');
+    if (body.oldPassword === body.newPassword) throw new PasswordProblem('新密码不能与旧密码相同。');
     const replacement = await accounts.newPassword(body.newPassword);
     if (!s.proxy) await ask(s, 'CHECK_CHANGE', 'ALLOW_CHANGE');
     check(s);
@@ -233,12 +253,12 @@ export function createApp({
       throw new Problem('请求来源无效。', 403);
     if (req.url.startsWith('/captcha/')) {
       // Version the script, its shadow DOM stylesheet and its worker together. Keep old asset URLs valid.
-      req.url = req.url.replace(/^\/captcha\/assets\/(?:1e2827f|f1f69ae1)\//, '/captcha/assets/');
+      req.url = req.url.replace(/^\/captcha\/assets\/(?:1e2827f|f1f69ae1|34564e32)\//, '/captcha/assets/');
       if (!req.url.startsWith('/captcha/assets/') || req.method === 'POST')
         throttle('captcha:' + clientIp(req), 120);
       if (await captchaHttp(req, res)) return;
     }
-    if (req.method !== 'POST' || !['/api/session', '/api/intent', '/api/login', '/api/password', '/api/change-password'].includes(req.url))
+    if (req.method !== 'POST' || !['/api/session', '/api/intent', '/api/login', '/api/password', '/api/change-password', '/api/client-error'].includes(req.url))
       throw new Problem('页面不存在。', 404);
     const ip = clientIp(req);
     throttle('ip:' + ip, 90);
@@ -248,6 +268,11 @@ export function createApp({
     const local = addr => addr === '127.0.0.1' || addr === '::1';
     if (matchIp && s.ip !== ip && !(local(ip) && local(s.ip)))
       throw new Problem('网页与游戏的网络地址不同，请使用同一网络，或联系服主检查代理设置。', 403);
+    if (req.url === '/api/client-error') {
+      throttle('diagnostic:' + s.uuid, 8);
+      if (!browserErrors.has(body.code)) throw new Problem('无效的客户端错误类型。');
+      return sendJson(res, 200, { rayId: trace(req, res, 200, body.code) });
+    }
     const name = (secure ? '__Host-' : '') + 'nauth_' + s.uuid;
     const cookies = req.headers.cookie?.split(';').map(v => v.trim()).filter(v => v.startsWith(name + '='));
     const cookie = cookies?.length === 1 ? cookies[0].slice(name.length + 1) : undefined;
@@ -310,12 +335,20 @@ export function createApp({
   const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
     handle(req, res).catch(error => {
       if (res.destroyed || res.writableEnded) return;
-      const known = error instanceof Problem || error instanceof CaptchaError;
-      if (!known) console.error('nAuth 请求异常', error.code ?? error.name);
-      const retryAfter = error instanceof Problem ? error.retryAfter : undefined;
+      const captchaError = error instanceof CaptchaError;
+      const problem = error instanceof Problem;
+      const known = problem || captchaError;
+      const status = known ? error.status : 500;
+      // Problem messages are fixed nAuth copy. Never include request data, exception messages or stacks from dependencies.
+      const code = captchaError ? error.code : problem ? undefined : 'INTERNAL_ERROR';
+      const reason = known ? code ?? error.message : 'INTERNAL_ERROR ' +
+        (typeof error?.code === 'string' && /^ERR_[A-Z0-9_]{1,44}$/.test(error.code) ? error.code : 'Error');
+      const rayId = error instanceof PasswordProblem ? undefined : trace(req, res, status, reason);
+      const retryAfter = captchaError ? Math.ceil(error.details.retryAfterMs / 1000) : problem && error.retryAfter;
       if (retryAfter) res.setHeader('Retry-After', String(retryAfter));
-      sendJson(res, known ? error.status : 500, {
-        error: known ? error.message : '验证服务暂时不可用。', retryAfter, reopen: known ? error.reopen : undefined
+      sendJson(res, status, {
+        error: known ? error.message : '验证服务暂时不可用。', code, rayId,
+        ...(captchaError && error.details), ...(problem && { retryAfter, reopen: error.reopen })
       });
     });
   });
