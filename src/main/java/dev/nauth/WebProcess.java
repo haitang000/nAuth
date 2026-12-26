@@ -20,6 +20,8 @@ final class WebProcess implements AutoCloseable {
 
     WebProcess(JavaPlugin plugin, String origin) throws IOException {
         FileConfiguration config = plugin.getConfig();
+        if (config.contains("allow-registration") && !config.isBoolean("allow-registration"))
+            throw new IllegalArgumentException("allow-registration 应为布尔值 true 或 false");
         Path data = plugin.getDataFolder().toPath().toAbsolutePath();
         Path root = data.resolve("runtime");
         try (ZipInputStream zip = new ZipInputStream(plugin.getResource("runtime.zip"))) {
@@ -37,7 +39,7 @@ final class WebProcess implements AutoCloseable {
                 Integer.toString(config.getInt("port")), Integer.toString(config.getInt("remember-days")),
                 String.join(",", config.getStringList("trusted-proxies")),
                 config.getString("private-puzzles", ""), Boolean.toString(config.getBoolean("match-player-ip", true)),
-                config.getString("captcha-mode", "click"));
+                config.getString("captcha-mode", "click"), Boolean.toString(config.getBoolean("allow-registration", true)));
         pb.directory(data.toFile());
         pb.redirectError(ProcessBuilder.Redirect.INHERIT);
         child = pb.start();

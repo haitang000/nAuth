@@ -7,6 +7,7 @@ import org.bukkit.event.block.*;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.*;
+import org.bukkit.event.server.TabCompleteEvent;
 import org.bukkit.event.vehicle.VehicleEnterEvent;
 import org.bukkit.projectiles.ProjectileSource;
 
@@ -33,6 +34,21 @@ final class Guard implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void chat(AsyncPlayerChatEvent e) { block(e, e.getPlayer()); }
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void finalCommand(PlayerCommandPreprocessEvent e) { block(e, e.getPlayer()); }
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void finalChat(AsyncPlayerChatEvent e) { block(e, e.getPlayer()); }
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void commands(PlayerCommandSendEvent e) {
+        if (locked(e.getPlayer())) e.getCommands().removeIf(name -> !"nauth".equalsIgnoreCase(name));
+    }
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void complete(TabCompleteEvent e) {
+        if (e.getSender() instanceof Player && locked((Player) e.getSender())) {
+            e.getCompletions().clear();
+            e.setCancelled(true);
+        }
+    }
     @EventHandler(priority = EventPriority.HIGHEST)
     public void move(PlayerMoveEvent e) {
         if (e instanceof PlayerTeleportEvent || !locked(e.getPlayer()) || e.getTo() == null) return;
@@ -64,6 +80,16 @@ final class Guard implements Listener {
     @EventHandler public void mount(VehicleEnterEvent e) { block(e, e.getEntered()); }
     @EventHandler public void place(BlockPlaceEvent e) { block(e, e.getPlayer()); }
     @EventHandler public void destroy(BlockBreakEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void sign(SignChangeEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void fill(PlayerBucketFillEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void empty(PlayerBucketEmptyEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void lectern(PlayerTakeLecternBookEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void fish(PlayerFishEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void bed(PlayerBedEnterEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void shear(PlayerShearEntityEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void leash(PlayerLeashEntityEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void unleash(PlayerUnleashEntityEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void bow(EntityShootBowEvent e) { block(e, e.getEntity()); }
     @EventHandler public void drop(PlayerDropItemEvent e) { block(e, e.getPlayer()); }
     @EventHandler public void pickup(EntityPickupItemEvent e) { block(e, e.getEntity()); }
     @EventHandler public void book(PlayerEditBookEvent e) { block(e, e.getPlayer()); }

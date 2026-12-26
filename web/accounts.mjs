@@ -33,6 +33,10 @@ export class Accounts {
         uuid TEXT PRIMARY KEY REFERENCES accounts(uuid) ON DELETE CASCADE,
         digest TEXT NOT NULL, expires INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS password_failures (
+        uuid TEXT PRIMARY KEY REFERENCES accounts(uuid) ON DELETE CASCADE,
+        failures INTEGER NOT NULL, failed_at INTEGER NOT NULL
+      );
     `;
     // Rebuild both tables together so dropping the old parent cannot cascade to the new devices.
     this.db.exec('BEGIN IMMEDIATE');
@@ -92,8 +96,32 @@ export class Accounts {
   }
 
   trusted(uuid, cookie) {
-    return !!cookie && !!this.db.prepare('SELECT 1 FROM devices WHERE digest = ? AND uuid = ? AND expires > ?')
+    return typeof cookie === 'string' && /^[\w-]{43}$/.test(cookie)
+      && !!this.db.prepare('SELECT 1 FROM devices WHERE digest = ? AND uuid = ? AND expires > ?')
       .get(digest(cookie), uuid, Date.now());
+  }
+
+  // Keep one row per account. Reconnecting or switching from login to change-password
+  // must not restart the counter. A remembered device and admin recovery stay usable.
+  passwordRetryAfter(uuid) {
+    const row = this.db.prepare('SELECT failures, failed_at FROM password_failures WHERE uuid = ?').get(uuid);
+    if (!row || row.failures < 5) return 0;
+    const wait = Math.min(300, 15 * 2 ** (row.failures - 5));
+    return Math.max(0, Math.min(wait, Math.ceil((row.failed_at - Date.now()) / 1000) + wait));
+  }
+
+  #failedPassword(account) {
+    const now = Date.now();
+    // scrypt runs asynchronously. An administrator may have changed the password in the meantime.
+    this.db.prepare(`INSERT INTO password_failures (uuid, failures, failed_at)
+      SELECT uuid, 1, ? FROM accounts WHERE uuid = ? AND password_hash = ?
+      ON CONFLICT(uuid) DO UPDATE SET
+        failures = CASE WHEN failed_at <= ? THEN 1 ELSE min(failures + 1, 10) END,
+        failed_at = excluded.failed_at`).run(now, account.uuid, account.password_hash, now - 900000);
+  }
+
+  #clearFailures(uuid) {
+    this.db.prepare('DELETE FROM password_failures WHERE uuid = ?').run(uuid);
   }
 
   async #derivePassword(password, salt = randomBytes(16)) {
@@ -136,9 +164,22 @@ export class Accounts {
     if (account.reset_digest) throw new Problem('密码已重置，请重新连接游戏。', 410);
     if (typeof password !== 'string' || !password.length || password.length > 128)
       throw new Problem('请输入密码，最多 128 位。');
+    this.#checkCooldown(account.uuid);
     const { hash } = await this.#derivePassword(password, account.salt);
-    if (!timingSafeEqual(hash, account.password_hash)) throw new Problem('密码不正确。', 401);
+    if (!timingSafeEqual(hash, account.password_hash)) {
+      this.#failedPassword(account);
+      this.#checkCooldown(account.uuid);
+      throw new Problem('密码不正确。', 401);
+    }
     return { verifiedHash: hash, shortPassword: password.length < 10 };
+  }
+
+  #checkCooldown(uuid) {
+    const retryAfter = this.passwordRetryAfter(uuid);
+    if (!retryAfter) return;
+    const error = new Problem('密码错误次数过多，请在 ' + retryAfter + ' 秒后重试。', 429);
+    error.retryAfter = retryAfter;
+    throw error;
   }
 
   // Re-read the hash in the same transaction that revokes all remembered devices.
@@ -158,6 +199,7 @@ export class Accounts {
 
   #replacePassword(uuid, { salt, hash }) {
     this.db.prepare('UPDATE accounts SET salt = ?, password_hash = ? WHERE uuid = ?').run(salt, hash, uuid);
+    this.#clearFailures(uuid);
     this.forget(uuid);
   }
 
@@ -185,7 +227,7 @@ export class Accounts {
         if (proof.replacement) {
           if (!verified || !proof.shortPassword) throw new Problem('请重新验证旧密码。', 401);
           this.#replacePassword(uuid, proof.replacement);
-        }
+        } else if (verified) this.#clearFailures(uuid);
       }
       if (account) this.db.prepare('UPDATE accounts SET player = ?, last_login = ? WHERE uuid = ?').run(player, now, uuid);
       this.db.prepare('DELETE FROM devices WHERE expires <= ?').run(now);

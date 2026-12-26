@@ -4,8 +4,10 @@ bind-host: '127.0.0.1'
 port: 8790
 # Node.js 24，找不到 node 时填写可执行文件绝对路径。
 node: 'node'
-# 使用反向代理时填写直连代理 IP，代理必须覆盖 X-Forwarded-For。
+# 使用反向代理时填写直连代理 IP。来自这些地址的验证请求必须有有效的 X-Forwarded-For。
 trusted-proxies: []
+# 设为 false 暂停首次注册，已有账号仍可登录、改密和重置。旧配置默认允许注册。
+allow-registration: true
 # 防止他人转发登录链接。若使用不同网络的手机或游戏代理，请先阅读 README。
 match-player-ip: true
 timeout-seconds: 180

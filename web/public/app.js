@@ -81,6 +81,8 @@ async function api(path, data = {}, signal) {
   if (!response.ok) {
     const error = new Error(result.error || '请求失败，请稍后重试。');
     error.status = response.status;
+    error.retryAfter = result.retryAfter;
+    error.reopen = result.reopen;
     throw error;
   }
   return result;
@@ -154,14 +156,27 @@ async function start() {
     return;
   }
   const started = Date.now();
-  const { player, action, remaining, remembered, days, captchaMode } = await withLoader('正在连接游戏服务器…', 'session');
+  const { player, action, remaining, remembered, days, captchaMode, retryAfter = 0 } = await withLoader('正在连接游戏服务器…', 'session');
   const clickMode = captchaMode === 'click';
   const bind = action === 'bind';
   const changing = action === 'change_password';
   const resetting = action === 'reset_password';
   const retryChange = '请在游戏中重新输入 /nauth changepassword。';
   const end = started + remaining;
+  const next = form.querySelector('button[type=submit]');
+  let retryAt = Date.now() + retryAfter * 1000;
+  function updateCooldown() {
+    const seconds = Math.ceil((retryAt - Date.now()) / 1000);
+    if (seconds > 0) {
+      next.disabled = true;
+      $('#error').textContent = '密码错误次数过多，请在 ' + seconds + ' 秒后重试。';
+    } else if (next.disabled) {
+      next.disabled = false;
+      $('#error').textContent = '';
+    }
+  }
   const updateClock = () => {
+    updateCooldown();
     const secs = Math.max(0, Math.ceil((end - Date.now()) / 1000));
     clock.textContent = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
     if (!secs) finish('验证已超时', changing ? retryChange : '请重新连接游戏服务器，获取新的登录链接。');
@@ -212,6 +227,7 @@ async function start() {
     useDevice = false;
     widget.reset();
     $('#error').textContent = message;
+    updateCooldown();
     slide(form);
     $('#password').focus({ preventScroll: true });
   }
@@ -299,10 +315,12 @@ async function start() {
       finish(resetting ? '密码已重置' : bind ? '注册成功' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
     } catch (error) {
       if (done) return;
+      if (error.reopen) return finish('请稍后重试', error.message);
       if (error.status === 410) return finish('链接已失效', changing ? retryChange : error.message);
       clock.hidden = false;
-      if ([400, 401, 409].includes(error.status)) {
-        if (error.status === 401) $('#password').value = '';
+      if (error.retryAfter || [400, 401, 409].includes(error.status)) {
+        if (error.retryAfter) retryAt = Date.now() + error.retryAfter * 1000;
+        if (error.status === 401 || error.retryAfter) $('#password').value = '';
         showCredentials(error.message);
       } else {
         widget.reset();
@@ -331,7 +349,7 @@ async function start() {
   };
   form.onsubmit = event => {
     event.preventDefault();
-    if (done || submitting || current !== form) return;
+    if (done || submitting || current !== form || next.disabled) return;
     $('#error').textContent = '';
     if (changing && $('#replacement').value === $('#password').value) {
       $('#error').textContent = '新密码不能与旧密码相同。';

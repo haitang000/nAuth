@@ -21,6 +21,7 @@ import java.util.logging.Level;
 public class NAuth extends JavaPlugin implements Listener {
     private final SecureRandom random = new SecureRandom();
     private final Map<UUID, Player> verified = new ConcurrentHashMap<>();
+    private final Set<Player> proxyNotified = Collections.newSetFromMap(new IdentityHashMap<Player, Boolean>());
     private final Map<UUID, Session> pending = new HashMap<>();
     private final Map<UUID, PasswordChange> changes = new HashMap<>();
     private final Map<String, ResetRequest> resets = new HashMap<>();
@@ -44,6 +45,7 @@ public class NAuth extends JavaPlugin implements Listener {
         final String token;
         final long issued = System.currentTimeMillis();
         final long expires;
+        long approvedUntil;
 
         PasswordChange(Player player, String token, int timeout) {
             this.player = player;
@@ -57,6 +59,7 @@ public class NAuth extends JavaPlugin implements Listener {
         final String token;
         final long expires;
         final WaitingArea.Stay stay;
+        long approvedUntil;
         byte[] proxyReply;
         Future<boolean[]> qr;
         Session(Player player, String token, int timeout, WaitingArea.Stay stay) {
@@ -111,6 +114,7 @@ public class NAuth extends JavaPlugin implements Listener {
         changes.clear();
         resets.clear();
         verified.clear();
+        proxyNotified.clear();
     }
 
     boolean locked(Player player) { return verified.get(player.getUniqueId()) != player; }
@@ -123,17 +127,18 @@ public class NAuth extends JavaPlugin implements Listener {
         byte[] reply = SessionMessage.reply(id, data);
         if (reply == null) return;
         Session s = pending.get(id);
-        if (s != null && s.player == player) s.proxyReply = reply;
+        if (s != null && s.player == player && s.proxyReply == null) s.proxyReply = reply;
         else if (!locked(player)) notifyProxy(player, reply);
     }
 
     private void notifyProxy(Player player, byte[] reply) {
-        if (reply == null) return;
+        if (reply == null || !ready || !proxyNotified.add(player)) return;
         try {
-            if (ready && player.getAddress() != null)
+            if (player.getAddress() != null)
                 openWeb("GRANT", SessionMessage.passwordKey(reply), player, timeout * 1000L);
             player.sendPluginMessage(this, SessionMessage.CHANNEL, reply);
         } catch (RuntimeException ex) {
+            proxyNotified.remove(player);
             getLogger().log(Level.WARNING, "无法通知 Velocity 放行玩家", ex);
             player.sendMessage("§c[nAuth] 无法通知代理，请重新连接。");
         }
@@ -344,6 +349,7 @@ public class NAuth extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST) public void quit(PlayerQuitEvent e) {
         Player p = e.getPlayer();
+        proxyNotified.remove(p);
         UUID uuid = p.getUniqueId();
         if (verified.get(uuid) == p) {
             closeChange(changes.get(uuid));
@@ -372,7 +378,7 @@ public class NAuth extends JavaPlugin implements Listener {
             other.player.showPlayer(this, s.player);
             if (s.player.isOnline()) s.player.showPlayer(this, other.player);
         }
-        if (success && restored && s.player.isOnline()) return true;
+        if (success && restored && s.player.isOnline() && getServer().getPlayer(s.player.getUniqueId()) == s.player) return true;
         if (web != null) web.send("CLOSE " + s.token);
         return false;
     }
@@ -415,8 +421,10 @@ public class NAuth extends JavaPlugin implements Listener {
                 PasswordChange change = changes.get(uuid);
                 if (change == null || !change.token.equals(msg[2]) || change.expires <= System.currentTimeMillis()
                         || !change.player.isOnline() || locked(change.player) || getServer().getPlayer(uuid) != change.player) continue;
-                if (msg[0].equals("CHECK_CHANGE")) web.send("ALLOW_CHANGE " + change.token);
-                else {
+                if (msg[0].equals("CHECK_CHANGE")) {
+                    change.approvedUntil = System.currentTimeMillis() + 5000;
+                    web.send("ALLOW_CHANGE " + change.token);
+                } else if (change.approvedUntil > System.currentTimeMillis()) {
                     changes.remove(uuid);
                     change.player.sendMessage("§a[nAuth] 密码已修改，所有浏览器的免密登录已撤销。");
                 }
@@ -430,8 +438,11 @@ public class NAuth extends JavaPlugin implements Listener {
             Session s = pending.get(uuid);
             if (s == null || !s.token.equals(msg[2]) || !s.player.isOnline()
                     || s.expires <= System.currentTimeMillis() || getServer().getPlayer(uuid) != s.player) continue;
-            if (msg[0].equals("CHECK")) web.send("COMMIT " + s.token);
-            if (msg[0].equals("PASS")) {
+            if (msg[0].equals("CHECK")) {
+                s.approvedUntil = System.currentTimeMillis() + 5000;
+                web.send("COMMIT " + s.token);
+            }
+            if (msg[0].equals("PASS") && s.approvedUntil > System.currentTimeMillis()) {
                 if (!finish(s, true)) {
                     s.player.kickPlayer("无法返回原位置，请联系服主检查原世界和传送限制");
                     continue;
@@ -439,6 +450,11 @@ public class NAuth extends JavaPlugin implements Listener {
                 verified.put(uuid, s.player);
                 notifyProxy(s.player, s.proxyReply);
                 web.send("ACK " + s.token);
+                try {
+                    s.player.updateCommands();
+                } catch (UnsupportedOperationException ignored) {
+                    // Some Bukkit implementations do not expose a refreshable command tree.
+                }
                 s.player.sendMessage("§a[nAuth] 验证成功，欢迎进入游戏！");
                 if (transfer != null) transfer.request(s.player);
             }

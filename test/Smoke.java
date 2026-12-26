@@ -68,8 +68,11 @@ public class Smoke {
 
     static final class NetworkPlayer extends PlayerMock {
         int transfers;
+        int commandRefreshes;
         byte[] reply;
         NetworkPlayer(ServerMock server) { super(server, "WebTester"); }
+
+        @Override public void updateCommands() { commandRefreshes++; }
 
         @Override public void sendPluginMessage(Plugin plugin, String channel, byte[] data) {
             super.sendPluginMessage(plugin, channel, data);
@@ -161,25 +164,29 @@ public class Smoke {
         if (!resets.isEmpty()) throw new AssertionError("offline reset timed out");
     }
     public static void main(String[] args) throws Exception {
-        runSmoke(false);
-        runSmoke(true);
+        runSmoke(false, false);
+        runSmoke(true, false);
+        runSmoke(false, true);
     }
     @SuppressWarnings("unchecked")
-    static void runSmoke(boolean proxy) throws Exception {
+    static void runSmoke(boolean proxy, boolean closed) throws Exception {
         var server = MockBukkit.mock(new MapServer());
         try {
-            NAuth plugin;
+            var settings = YamlConfiguration.loadConfiguration(new InputStreamReader(
+                    NAuth.class.getResourceAsStream("/config.yml"), StandardCharsets.UTF_8));
             if (proxy) {
-                var settings = YamlConfiguration.loadConfiguration(new InputStreamReader(
-                        NAuth.class.getResourceAsStream("/config.yml"), StandardCharsets.UTF_8));
                 settings.set("transfer.enabled", true);
                 settings.set("transfer.target", "hub-2");
                 settings.set("transfer.delay-ticks", 8);
                 settings.set("captcha-mode", "strict");
-                plugin = MockBukkit.loadWithConfig(NAuth.class, settings);
+            } else if (closed) {
+                settings.set("allow-registration", false);
             } else {
-                plugin = MockBukkit.load(NAuth.class);
+                // The initial release had none of these settings.
+                for (String key : new String[]{"transfer", "qr-map", "captcha-mode", "allow-registration"})
+                    settings.set(key, null);
             }
+            NAuth plugin = MockBukkit.loadWithConfig(NAuth.class, settings);
             for (int i=0; i<100 && !(boolean)field(plugin, "ready"); i++) {
                 Thread.sleep(50);
                 server.getScheduler().performTicks(2);
@@ -242,6 +249,12 @@ public class Smoke {
             var cmd = new PlayerCommandPreprocessEvent(p,"/op WebTester");
             server.getPluginManager().callEvent(cmd);
             if(!cmd.isCancelled()) throw new AssertionError("command allowed");
+            var names = new java.util.ArrayList<>(java.util.List.of("nauth", "op", "help"));
+            server.getPluginManager().callEvent(new PlayerCommandSendEvent(p, names));
+            if (!names.equals(java.util.List.of("nauth"))) throw new AssertionError("unexpected login commands");
+            var tab = new org.bukkit.event.server.TabCompleteEvent(p, "/msg ", new java.util.ArrayList<>(java.util.List.of("Other")));
+            server.getPluginManager().callEvent(tab);
+            if (!tab.isCancelled() || !tab.getCompletions().isEmpty()) throw new AssertionError("unverified tab complete");
             plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"retry"});
             server.getScheduler().performTicks(10);
             if (p.transfers != 0 || p.reply != null) throw new AssertionError("unauthenticated transfer");
@@ -252,6 +265,13 @@ public class Smoke {
                 .POST(HttpRequest.BodyPublishers.ofString("{\"ticket\":\""+token+"\"}")).build();
             var reply=http.send(request,HttpResponse.BodyHandlers.ofString());
             System.out.println(reply.statusCode()+" "+reply.body());
+            if (closed) {
+                if (reply.statusCode()!=403 || !p.isOnline() || p.getWalkSpeed()!=0)
+                    throw new AssertionError("registration policy ignored");
+                p.disconnect();
+                System.out.println("Smoke OK (registration closed)");
+                return;
+            }
             if(!reply.body().contains("WebTester")) throw new AssertionError("missing session");
             String mode = proxy ? "strict" : "click";
             if (!reply.body().contains("\"captchaMode\":\"" + mode + "\"")) throw new AssertionError("wrong captcha mode");
@@ -282,6 +302,16 @@ public class Smoke {
             if (!p.getLocation().equals(target) || p.reply != null) throw new AssertionError("stale session accepted");
             replies.add("PASS "+p.getUniqueId()+" "+field(second, "token"));
             server.getScheduler().performTicks(2);
+            if (!p.getLocation().equals(target) || p.reply != null) throw new AssertionError("out-of-order pass accepted");
+            int previousRefreshes = p.commandRefreshes;
+            replies.add("CHECK "+p.getUniqueId()+" "+field(second, "token"));
+            replies.add("PASS "+p.getUniqueId()+" "+field(second, "token"));
+            server.getScheduler().performTicks(2);
+            if (p.commandRefreshes <= previousRefreshes) throw new AssertionError("command tree not refreshed");
+            var restored = new java.util.ArrayList<>(java.util.List.of("nauth", "help"));
+            server.getPluginManager().callEvent(new PlayerCommandSendEvent(p, restored));
+            if (!restored.contains("help")) throw new AssertionError("commands still hidden");
+            if (proxy) server.getMessenger().dispatchIncomingMessage(p, SessionMessage.CHANNEL, challenge);
             if (!p.getLocation().equals(back)) throw new AssertionError("return failed: "+p.getLocation());
             if (!sword.equals(p.getInventory().getItemInMainHand()) || !shield.equals(p.getInventory().getItemInOffHand())
                     || p.getInventory().getItem(35) != null || p.getInventory().getItem(34) != null)
@@ -317,9 +347,11 @@ public class Smoke {
             // A password action must never be interpreted as a new login.
             replies.add("PASS "+p.getUniqueId()+" "+changeId);
             replies.add("CHANGED "+p.getUniqueId()+" "+token);
+            replies.add("CHANGED "+p.getUniqueId()+" "+changeId);
             server.getScheduler().performTicks(12);
             if (changes.get(p.getUniqueId()) != change || !p.getLocation().equals(back)
                     || p.transfers != (proxy ? 1 : 0)) throw new AssertionError("change was treated as login");
+            replies.add("CHECK_CHANGE "+p.getUniqueId()+" "+changeId);
             replies.add("CHANGED "+p.getUniqueId()+" "+changeId);
             server.getScheduler().performTicks(2);
             if (!changes.isEmpty()) throw new AssertionError("change not completed");

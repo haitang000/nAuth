@@ -17,7 +17,9 @@ const publicFiles = new Map([
 const expired = () => new Problem('链接已失效，请回到游戏重新获取链接。', 410);
 const nonce = () => randomBytes(32).toString('base64url');
 
-export function createApp({ accounts, captchaConfig = captchaOptions(), origin, proxies = [], matchIp = true, days = 30, send }) {
+export function createApp({
+  accounts, captchaConfig = captchaOptions(), origin, proxies = [], matchIp = true, allowRegistration = true, days = 30, send
+}) {
   const url = new URL(origin);
   const secure = url.protocol === 'https:';
   if (url.origin !== origin || (!secure && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))))
@@ -25,10 +27,21 @@ export function createApp({ accounts, captchaConfig = captchaOptions(), origin, 
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('remember-days 应在 1 到 365 之间');
   const captcha = createCaptcha(captchaConfig);
   const captchaHttp = createHttpHandler(captcha, { allowedOrigins: [origin], trustedProxies: proxies });
+  const trustedProxies = new Set(proxies.map(normalizeIp));
   const sessions = new Map();
   const changes = new Map();
   const proxyGrants = new Map();
   const limits = new Map();
+
+  function clientIp(req) {
+    const peer = normalizeIp(req.socket.remoteAddress ?? '');
+    if (trustedProxies.has(peer)) {
+      const forwarded = req.headers['x-forwarded-for']?.split(',').at(-1).trim();
+      if (!forwarded || !isIP(forwarded) || forwarded.includes('%'))
+        throw new Problem('反向代理未提供有效的访客 IP，请联系服主检查配置。', 403);
+    }
+    return getClientIp(req, proxies);
+  }
 
   function check(s) {
     if (!s || sessions.get(s.id) !== s || Date.now() >= s.expires) throw expired();
@@ -134,8 +147,10 @@ export function createApp({ accounts, captchaConfig = captchaOptions(), origin, 
     if (!bearer || req.headers.origin !== undefined) throw new Problem('无效的代理请求。', 403);
     const { uuid, operation } = await readJson(req, 512);
     const grant = proxyGrants.get(uuid);
-    if (!grant || grant.expires <= Date.now() || !timingSafeEqual(Buffer.from(bearer), Buffer.from(grant.id)))
+    if (!grant || grant.expires <= Date.now() || !timingSafeEqual(Buffer.from(bearer), Buffer.from(grant.id))) {
+      throttle('invalid-grant:' + clientIp(req), 30);
       throw new Problem('代理会话已失效。', 403);
+    }
     if (operation === 'close') {
       revokeProxy(uuid);
       return res.writeHead(204).end();
@@ -202,6 +217,10 @@ export function createApp({ accounts, captchaConfig = captchaOptions(), origin, 
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (req.headers.host?.toLowerCase() !== url.host) throw new Problem('请使用游戏内的登录地址。', 403);
     if (req.method === 'GET' && publicFiles.has(req.url)) {
       const file = publicFiles.get(req.url);
@@ -209,11 +228,16 @@ export function createApp({ accounts, captchaConfig = captchaOptions(), origin, 
       return res.end(file.data);
     }
     if (req.method === 'POST' && req.url === '/api/proxy-password') return proxyPassword(req, res);
-    if (req.method === 'POST' && req.headers.origin !== origin) throw new Problem('请求来源无效。', 403);
-    if (req.url.startsWith('/captcha/') && await captchaHttp(req, res)) return;
+    if (req.method === 'POST' && (req.headers.origin !== origin || req.headers['sec-fetch-site'] === 'cross-site'))
+      throw new Problem('请求来源无效。', 403);
+    if (req.url.startsWith('/captcha/')) {
+      if (!req.url.startsWith('/captcha/assets/') || req.method === 'POST')
+        throttle('captcha:' + clientIp(req), 120);
+      if (await captchaHttp(req, res)) return;
+    }
     if (req.method !== 'POST' || !['/api/session', '/api/intent', '/api/login', '/api/password', '/api/change-password'].includes(req.url))
       throw new Problem('页面不存在。', 404);
-    const ip = getClientIp(req, proxies);
+    const ip = clientIp(req);
     throttle('ip:' + ip, 90);
     const body = await readJson(req, 4096);
     const s = sessions.get(body.ticket);
@@ -222,8 +246,10 @@ export function createApp({ accounts, captchaConfig = captchaOptions(), origin, 
     if (matchIp && s.ip !== ip && !(local(ip) && local(s.ip)))
       throw new Problem('网页与游戏的网络地址不同，请使用同一网络，或联系服主检查代理设置。', 403);
     const name = (secure ? '__Host-' : '') + 'nauth_' + s.uuid;
-    const cookie = req.headers.cookie?.split(';').map(v => v.trim()).find(v => v.startsWith(name + '='))?.slice(name.length + 1);
+    const cookies = req.headers.cookie?.split(';').map(v => v.trim()).filter(v => v.startsWith(name + '='));
+    const cookie = cookies?.length === 1 ? cookies[0].slice(name.length + 1) : undefined;
     const account = accounts.lookup(s);
+    if (!account && !allowRegistration) throw new Problem('服务器已暂停新账号注册，请联系管理员。', 403);
     if (account?.reset_digest && (s.changing || account.reset_expires <= Date.now()))
       throw new Problem('请联系管理员获取有效的重置码后重新进服。', 410);
     const action = s.changing ? 'change_password' : account?.reset_digest ? 'reset_password' : account ? 'login' : 'bind';
@@ -231,6 +257,7 @@ export function createApp({ accounts, captchaConfig = captchaOptions(), origin, 
     if (req.url === '/api/session') {
       const trusted = action === 'login' && accounts.trusted(s.uuid, cookie);
       return sendJson(res, 200, { player: s.player, action, captchaMode: captchaConfig.mode, remaining: s.expires - Date.now(),
+        retryAfter: action === 'login' || s.changing ? accounts.passwordRetryAfter(s.uuid) : 0,
         remembered: Boolean(trusted), days });
     }
     if (req.url !== '/api/intent' && Boolean(s.changing) !== (req.url === '/api/change-password'))
@@ -265,6 +292,13 @@ export function createApp({ accounts, captchaConfig = captchaOptions(), origin, 
       res.setHeader('Set-Cookie', name + '=' + token + '; Path=/; Max-Age=' + (token ? days * 86400 : 0)
         + '; HttpOnly; SameSite=Strict' + (secure ? '; Secure' : ''));
       sendJson(res, 200, { ok: true });
+    } catch (error) {
+      if (error.retryAfter && s.attempts >= 5) {
+        close(s.id);
+        error.reopen = true;
+        error.message += s.changing ? '请重新获取改密链接。' : '请重新连接游戏。';
+      }
+      throw error;
     } finally {
       s.busy = false;
     }
@@ -275,7 +309,11 @@ export function createApp({ accounts, captchaConfig = captchaOptions(), origin, 
       if (res.destroyed || res.writableEnded) return;
       const known = error instanceof Problem || error instanceof CaptchaError;
       if (!known) console.error('nAuth 请求异常', error.code ?? error.name);
-      sendJson(res, known ? error.status : 500, { error: known ? error.message : '验证服务暂时不可用。' });
+      const retryAfter = error instanceof Problem ? error.retryAfter : undefined;
+      if (retryAfter) res.setHeader('Retry-After', String(retryAfter));
+      sendJson(res, known ? error.status : 500, {
+        error: known ? error.message : '验证服务暂时不可用。', retryAfter, reopen: known ? error.reopen : undefined
+      });
     });
   });
   server.on('close', () => clearInterval(sweep));

@@ -88,7 +88,16 @@ class NAuthVelocityTest {
         assertFalse(command.getResult().isAllowed());
         var nauth = new CommandExecuteEvent(player, "nauth");
         plugin.command(nauth);
-        assertTrue(nauth.getResult().isAllowed());
+        assertTrue(nauth.getResult().isForwardToServer());
+        for (String raw : new String[]{"hub", "velocity:server", "msg other hi", "nauth resetpassword Other", "nauth changepassword"}) {
+            var unknown = new CommandExecuteEvent(player, raw);
+            plugin.command(unknown);
+            assertFalse(unknown.getResult().isAllowed());
+        }
+        var rewritten = new CommandExecuteEvent(player, "nauth");
+        rewritten.setResult(CommandExecuteEvent.CommandResult.command("hub"));
+        plugin.command(rewritten);
+        assertFalse(rewritten.getResult().isAllowed());
         var transfer = new PreTransferEvent(player, new InetSocketAddress("127.0.0.1", 25566));
         plugin.transfer(transfer);
         assertFalse(transfer.getResult().isAllowed());
@@ -159,11 +168,11 @@ class NAuthVelocityTest {
             plugin.initialize(new ProxyInitializeEvent());
             byte[] pass = join();
             String command = "nauth changepassword";
+            consume(new PluginMessageEvent(backend, player, CHANNEL, pass));
             var local = new CommandExecuteEvent(player, command);
             plugin.command(local);
             assertTrue(local.getResult().isAllowed());
             assertTrue(requests.isEmpty());
-            consume(new PluginMessageEvent(backend, player, CHANNEL, pass));
             var other = mock(ServerConnection.class);
             when(other.getServer()).thenReturn(lobby);
             when(player.getCurrentServer()).thenReturn(Optional.of(other));

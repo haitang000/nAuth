@@ -121,7 +121,18 @@ public final class NAuthVelocity {
     @Subscribe(priority = Short.MIN_VALUE)
     public void command(CommandExecuteEvent event) {
         if (!(event.getCommandSource() instanceof Player player) || !event.getResult().isAllowed()) return;
-        String[] args = event.getResult().getCommand().orElse(event.getCommand()).strip().split("\\s+", 3);
+        String command = event.getResult().getCommand().orElse(event.getCommand()).strip();
+        if (!verified(player)) {
+            // Check both the original and the final command. Only Bukkit should handle the login link.
+            if (command.equalsIgnoreCase("nauth") && event.getCommand().strip().equalsIgnoreCase("nauth")) {
+                event.setResult(CommandExecuteEvent.CommandResult.forwardToServer());
+            } else {
+                event.setResult(CommandExecuteEvent.CommandResult.denied());
+                player.sendMessage(LOCKED);
+            }
+            return;
+        }
+        String[] args = command.split("\\s+", 3);
         String name = args[0];
         if (name.equalsIgnoreCase("nauth") && args.length >= 2 && args[1].equalsIgnoreCase("changepassword")) {
             if (player.getCurrentServer().map(ServerConnection::getServer).orElse(null) == auth) return;
@@ -131,11 +142,6 @@ public final class NAuthVelocity {
             else if (passwords == null) player.sendMessage(Component.text("[nAuth] 跨服改密未配置，请联系服主设置 public-url。"));
             else requestPasswordLink(player, current);
             return;
-        }
-        if (verified(player)) return;
-        if (name.equalsIgnoreCase("server") || name.equalsIgnoreCase("velocity:server")) {
-            event.setResult(CommandExecuteEvent.CommandResult.denied());
-            player.sendMessage(LOCKED);
         }
     }
 

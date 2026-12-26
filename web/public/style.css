@@ -100,7 +100,7 @@ button[type=submit] {
   background: #12654e; color: white; box-shadow: inset 0 -3px #064b3c;
 }
 button[type=submit] span { font: 20px/1 system-ui, sans-serif }
-button:disabled { cursor: wait }
+button:disabled { opacity: .55; cursor: wait }
 @media (hover: hover) and (pointer: fine) {
   button[type=submit]:enabled:hover { background: #0c5744 }
   #switch:hover, #skipPassword:hover { text-decoration: underline }

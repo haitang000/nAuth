@@ -16,13 +16,13 @@ const origin = 'https://login.example.test';
 const credentials = { password: 'test-passphrase-439', remember: true };
 const newTicket = () => randomBytes(32).toString('base64url');
 
-async function setup(t, captchaConfig = { ...captchaOptions(), enabled: false, minTokenAgeMs: 0 }) {
+async function setup(t, captchaConfig = { ...captchaOptions(), enabled: false, minTokenAgeMs: 0 }, allowRegistration = true) {
   const dir = mkdtempSync(join(tmpdir(), 'nauth-'));
   const path = join(dir, 'test.sqlite');
   const accounts = new Accounts(path);
   // Integration tests exercise the real intent/token store. Only tests omit the human challenge.
   const messages = [];
-  const { server, fromGame, captcha } = createApp({ accounts, captchaConfig, origin, proxies: ['127.0.0.1'], send(line) {
+  const { server, fromGame, captcha } = createApp({ accounts, captchaConfig, allowRegistration, origin, proxies: ['127.0.0.1'], send(line) {
     messages.push(line);
     const [op,, id] = line.split(' ');
     if (op === 'CHECK') fromGame('COMMIT ' + id);
@@ -48,7 +48,7 @@ async function setup(t, captchaConfig = { ...captchaOptions(), enabled: false, m
   async function post(url, body, cookie = '', extra = {}) {
     const req = request(base + url, {
       method: body ? 'POST' : 'GET',
-      headers: { host: new URL(origin).host, 'content-type': 'application/json', origin, cookie, ...extra }
+      headers: { host: new URL(origin).host, 'content-type': 'application/json', 'x-forwarded-for': '127.0.0.1', origin, cookie, ...extra }
     });
     const response = once(req, 'response');
     req.end(JSON.stringify(body));
@@ -56,7 +56,7 @@ async function setup(t, captchaConfig = { ...captchaOptions(), enabled: false, m
     let data = '';
     res.setEncoding('utf8');
     for await (const chunk of res) data += chunk;
-    return { status: res.statusCode, body: body ? JSON.parse(data) : data, cookie: res.headers['set-cookie']?.[0] };
+    return { status: res.statusCode, body: body ? JSON.parse(data) : data, headers: res.headers, cookie: res.headers['set-cookie']?.[0] };
   }
   async function mint(ticket, action = 'bind') {
     const { body: { intent } } = await post('/api/intent', { ticket });
@@ -67,6 +67,23 @@ async function setup(t, captchaConfig = { ...captchaOptions(), enabled: false, m
   }
   return { uuid, path, accounts, fromGame, open, post, mint, messages, base };
 }
+
+test('暂停注册时仅允许已有账号登录或找回密码', async t => {
+  const { accounts, uuid, open, post, mint, messages } = await setup(t, undefined, false);
+  const ticket = open();
+  for (const path of ['/api/session', '/api/intent', '/api/login']) {
+    const reply = await post(path, { ticket, ...credentials, allowRegistration: true });
+    assert.equal(reply.status, 403);
+    assert.match(reply.body.error, /暂停新账号注册/);
+  }
+  assert.deepEqual(messages, []);
+  const identity = { uuid, player: 'Juniper' };
+  accounts.commit(identity, await accounts.newPassword(credentials.password), null, false, 1);
+  const next = open();
+  assert.equal((await post('/api/login', { ticket: next, ...credentials, token: await mint(next, 'login') })).status, 200);
+  accounts.resetPassword(uuid);
+  assert.equal((await post('/api/session', { ticket: open() })).body.action, 'reset_password');
+});
 
 test('绑定、SQLite 持久化、设备轮换和撤销、换设备登录', async t => {
   const { uuid, accounts, open, mint, post, fromGame, path } = await setup(t);
@@ -93,6 +110,7 @@ test('绑定、SQLite 持久化、设备轮换和撤销、换设备登录', asyn
   ticket = open();
   assert.equal((await post('/api/session', { ticket }, cookie)).body.remembered, false);
   assert.equal((await post('/api/session', { ticket }, rotated)).body.remembered, true);
+  assert.equal((await post('/api/session', { ticket }, rotated + '; ' + cookie)).body.remembered, false);
   fromGame('FORGET ' + uuid);
   assert.equal((await post('/api/session', { ticket }, rotated)).body.remembered, false);
   assert.equal((await post('/api/login', { ticket, ...credentials, password: 'wrong-password', token: await mint(ticket, 'login') })).status, 401);
@@ -151,6 +169,52 @@ async function legacyAccount(t, password = 'small') {
   }
   return { ...app, login };
 }
+
+test('输错密码后跨链接、改密和重启共享冷却，免密设备和管理员重置仍可用', async t => {
+  const { accounts, path, uuid, open, login, post, mint } = await legacyAccount(t, 'old');
+  const identity = { uuid, player: 'Juniper' };
+  const device = accounts.commit(identity, await accounts.prepare(identity, { password: 'old' }), null, true, 1);
+  const ticket = open();
+  assert.equal((await post('/api/login', { ticket, password: 'bad' })).status, 403);
+  assert.equal(accounts.db.prepare('SELECT count(*) n FROM password_failures').get().n, 0);
+  for (let i = 0; i < 4; ++i) assert.equal((await login(ticket, 'bad')).status, 401);
+  const change = open(uuid, 'Juniper', 180000, 'CHANGE');
+  const blocked = await post('/api/change-password', {
+    ticket: change, oldPassword: 'wrong', newPassword: 'new-password', token: await mint(change, 'change_password')
+  });
+  assert.equal(blocked.status, 429);
+  assert.equal(Number(blocked.headers['retry-after']), blocked.body.retryAfter);
+  assert.ok(blocked.body.retryAfter > 0 && blocked.body.retryAfter <= 15);
+  const next = open();
+  assert.ok((await post('/api/session', { ticket: next })).body.retryAfter > 0);
+  const reopened = new Accounts(path);
+  try {
+    await assert.rejects(reopened.prepare(identity, { password: 'old' }), { status: 429 });
+    assert.equal((await reopened.prepare(identity, { useDevice: true }, device)).device, device);
+  } finally { reopened.close(); }
+  accounts.db.exec('UPDATE password_failures SET failed_at = failed_at - 16000');
+  const again = await login(next, 'bad');
+  assert.equal(again.status, 429);
+  assert.ok(again.body.retryAfter > 15 && again.body.retryAfter <= 30);
+  accounts.resetPassword(uuid);
+  assert.equal(accounts.passwordRetryAfter(uuid), 0);
+  assert.equal(accounts.trusted(uuid, device), false);
+});
+
+test('长期未失败时重新计数，成功登录清除记录，重置前的迟到结果不能锁定新密码', async t => {
+  const { accounts, uuid } = await legacyAccount(t, 'old');
+  const identity = { uuid, player: 'Juniper' };
+  accounts.db.prepare('INSERT INTO password_failures VALUES (?, 10, ?)').run(uuid, Date.now() - 901000);
+  await assert.rejects(accounts.prepare(identity, { password: 'bad' }), { status: 401 });
+  const count = () => accounts.db.prepare('SELECT failures FROM password_failures WHERE uuid = ?').get(uuid)?.failures;
+  assert.equal(count(), 1);
+  accounts.commit(identity, await accounts.prepare(identity, { password: 'old' }), null, false, 30);
+  assert.equal(count(), undefined);
+  const stale = accounts.prepare(identity, { password: 'bad' });
+  accounts.resetPassword(uuid);
+  await assert.rejects(stale, { status: 401 });
+  assert.equal(count(), undefined);
+});
 
 test('短密码仅限旧账号，错误密码不会触发提醒，第五次验证成功仍可跳过', async t => {
   const { open, login, post, mint, messages } = await legacyAccount(t, 'x');
@@ -273,7 +337,7 @@ test('跨服改密绑定当前代理连接，支持短旧密码并在断线后�
   const grant = () => fromGame(['GRANT', key, uuid, Buffer.from(player).toString('base64url'), 180000, '127.0.0.1'].join(' '));
   async function proxy(operation, secret = key) {
     const req = request(base + '/api/proxy-password', { method: 'POST', headers: {
-      host: new URL(origin).host, 'content-type': 'application/json', authorization: 'Bearer ' + secret
+      host: new URL(origin).host, 'content-type': 'application/json', 'x-forwarded-for': '127.0.0.1', authorization: 'Bearer ' + secret
     } });
     const response = once(req, 'response');
     req.end(JSON.stringify({ operation, uuid }));
@@ -443,6 +507,17 @@ test('跨会话、过期、跨来源、跨 IP、离线链接均拒绝', async t 
   const { post, open, mint, fromGame } = await setup(t);
   const ticket = open();
   assert.equal((await post('/api/session', { ticket }, '', { origin: 'https://elsewhere.example' })).status, 403);
+  assert.equal((await post('/api/session', { ticket }, '', { 'sec-fetch-site': 'cross-site' })).status, 403);
+  for (const value of ['', 'bad', '127.0.0.1, bad', '::1%3']) {
+    const headers = { 'x-forwarded-for': value };
+    assert.equal((await post('/api/session', { ticket }, '', headers)).status, 403);
+    assert.equal((await post('/captcha/v1/pow', { action: 'bind' }, '', headers)).status, 403);
+  }
+  const local = await post('/api/session', { ticket }, '', { 'x-forwarded-for': '192.0.2.1, ::ffff:127.0.0.1' });
+  assert.equal(local.status, 200);
+  assert.equal(local.headers['cache-control'], 'no-store');
+  assert.equal(local.headers['x-frame-options'], 'DENY');
+  assert.equal(local.headers['cross-origin-opener-policy'], 'same-origin');
   assert.equal((await post('/api/session', { ticket }, '', { 'x-forwarded-for': '192.0.2.1' })).status, 403);
   assert.equal((await post('/api/session', { ticket: open(undefined, undefined, -100) })).status, 410);
   const other = open(randomUUID(), 'Pine');
