@@ -1,0 +1,106 @@
+diff --git a/src/client/index.js b/src/client/index.js
+index 1bb2b1d..56149cf 100644
+--- a/src/client/index.js
++++ b/src/client/index.js
+@@ -419,7 +419,11 @@ export function render(container, options = {}) {
+         if (signal.aborted) throw abortError();
+         const { readyAt } = prepared;
+         click = prepared.click;
+-        if (click && !activation && !agentSignal()) throw new CaptchaClientError('请点击验证按钮，或聚焦后按回车或空格', 'CLICK_REQUIRED');
++        if (click && !activation && !agentSignal()) {
++          const message = matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0
++            ? '未检测到完整点按，请再次轻触按钮。' : '请点击验证按钮，或聚焦后按回车或空格';
++          throw new CaptchaClientError(message, 'CLICK_REQUIRED');
++        }
+         prepared = null;
+         if (readyAt > performance.now()) await delay(readyAt - performance.now() + 5, signal);
+         const behavior = click ? activation : { trajectory: tracking.getTrajectory(), formBehavior: tracking.getFormBehavior(), hints: tracking.getHints() };
+diff --git a/src/client/tracking.js b/src/client/tracking.js
+index 2e07ddb..6b10986 100644
+--- a/src/client/tracking.js
++++ b/src/client/tracking.js
+@@ -53,30 +53,58 @@ export function createClickTracking(button, signal) {
+     pushPoint(moves, e);
+     if (moves.length > 48) moves.shift();
+   });
+-  listen(button, 'pointerdown', e => {
+-    if (!e.isTrusted || !e.isPrimary || e.button !== 0) { clear(); return; }
++  function begin(pointer, id, point, event) {
+     const rect = button.getBoundingClientRect(), now = performance.now();
+-    const points = e.pointerType === 'mouse' ? moves.filter(p => now - p.t <= 1500 && p.t < now) : [];
+-    points.push({ x: Math.round(e.clientX), y: Math.round(e.clientY), t: now });
+-    press = { id: e.pointerId, pointer: e.pointerType, points,
++    const points = pointer === 'mouse' ? moves.filter(p => now - p.t <= 1500 && p.t < now) : [];
++    points.push({ x: Math.round(point.clientX), y: Math.round(point.clientY), t: now });
++    press = { id, pointer, points, stamp: event.timeStamp, touch: event.type === 'touchstart',
+       target: { x: rect.left, y: rect.top, width: rect.width, height: rect.height } };
+     moves.length = 0;
++  }
++  function release(point, event) {
++    const now = performance.now(), down = press.points.at(-1);
++    // WebView 可能在同一帧派发按下和抬起，优先采用触摸事件自身的时间差。
++    const duration = event.timeStamp - press.stamp;
++    const t = press.pointer === 'touch' && duration > 0 ? down.t + duration : now;
++    if (press.released != null || t <= down.t) { clear(); return; }
++    press.points.push({ x: Math.round(point.clientX), y: Math.round(point.clientY), t });
++    press.released = now;
++  }
++  listen(button, 'pointerdown', e => {
++    if (!e.isTrusted || !e.isPrimary || e.button !== 0) { clear(); return; }
++    if (press?.touch && e.pointerType === 'touch' && press.released == null) return;
++    begin(e.pointerType, e.pointerId, e, e);
+   });
+   listen(button, 'pointerup', e => {
++    if (press?.touch && e.pointerType === 'touch') return;
+     if (!press || !e.isTrusted || !e.isPrimary || e.button !== 0 || e.pointerId !== press.id || e.pointerType !== press.pointer) {
+       clear(); return;
+     }
+-    const before = press.points.length;
+-    pushPoint(press.points, e);
+-    if (press.points.length === before) { clear(); return; }
+-    press.released = performance.now();
++    release(e, e);
+   });
++  // 部分移动浏览器只派发 TouchEvent 和兼容 click。两套事件都在时只消费一次触摸。
++  listen(doc, 'touchstart', e => {
++    if (!e.isTrusted || e.touches.length !== 1 || e.changedTouches.length !== 1 || !e.composedPath().includes(button)) {
++      clear(); return;
++    }
++    const point = e.changedTouches[0];
++    begin('touch', point.identifier, point, e);
++  });
++  listen(button, 'touchend', e => {
++    if (!press?.touch || !e.isTrusted || e.touches.length || e.changedTouches.length !== 1 ||
++      e.changedTouches[0].identifier !== press.id) { clear(); return; }
++    release(e.changedTouches[0], e);
++  });
++  listen(doc, 'touchcancel', clear);
+   listen(button, 'keydown', e => {
+     if (!e.isTrusted || e.repeat || !['Enter', ' '].includes(e.key)) return;
+     press = { pointer: 'keyboard', key: e.key, t: performance.now() };
+   });
+   listen(button, 'pointercancel', clear);
+-  listen(button, 'blur', clear);
++  // WebKit 再次点按已聚焦的按钮时，会在 touchend 和兼容 click 之间触发 blur。
++  listen(button, 'blur', () => {
++    if (press?.pointer !== 'touch' || press.released == null) clear();
++  });
+   listen(doc, 'visibilitychange', clear);
+   return {
+     take(event) {
+@@ -89,8 +117,13 @@ export function createClickTracking(button, signal) {
+         if (event.detail !== 0) return null;
+         return { click: { ...click, key: active.key, holdMs: now - active.t }, trajectory: null };
+       }
+-      if (!active.released || now - active.released > 1000 || event.detail < 1 ||
+-        (event.pointerType && event.pointerType !== active.pointer)) return null;
++      if (active.released == null || now - active.released > 1000) return null;
++      // 移动端的兼容 click 可能标成 mouse 或 detail 为 0，仅接受与本次抬起位置相符的主键事件。
++      if (active.pointer === 'touch') {
++        const up = active.points.at(-1);
++        if (event.button !== 0 || (event.pointerType && !['touch', 'mouse'].includes(event.pointerType)) ||
++          Math.hypot(event.clientX - up.x, event.clientY - up.y) > 20) return null;
++      } else if (event.detail < 1 || (event.pointerType && event.pointerType !== active.pointer)) return null;
+       return { click: { ...click, target: active.target }, trajectory: sampleTrajectory(active.points, 50, 2) };
+     },
+     reset() { clear(); startedAt = performance.now(); },

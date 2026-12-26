@@ -486,6 +486,8 @@ test('登录表单使用提交按钮，组件脚本、样式和 Worker 均可从
   const { post } = await setup(t);
   const html = (await post('/')).body;
   assert.match(html, /rel="icon".*favicon\.svg/);
+  assert.match(html, /验证码来自\s*<img src="\/ncaptcha\.svg"[^>]*alt="nCaptcha"/);
+  assert.match((await post('/ncaptcha.svg')).body, /<svg /);
   assert.match(html, /<button id="submit" type="submit">/);
   assert.doesNotMatch(html, /id="verification"/);
   const [, folder] = html.match(/src="(\/captcha\/assets\/[a-f0-9]+\/)captcha\.js"/);
@@ -493,7 +495,7 @@ test('登录表单使用提交按钮，组件脚本、样式和 Worker 均可从
   assert.ok((await post('/favicon.ico')).body.startsWith('\x00\x00\x01\x00\x02\x00'));
   assert.equal((await post('/apple-touch-icon.png')).body.slice(1, 4), 'PNG');
   for (const path of ['/style.css', '/app.js', '/valley.svg', '/captcha/assets/captcha.js?v=417ea44',
-    folder + 'captcha.js', folder + 'captcha.css', folder + 'pow-worker.js']) {
+    '/captcha/assets/1e2827f/captcha.js', folder + 'captcha.js', folder + 'captcha.css', folder + 'pow-worker.js']) {
     assert.equal((await post(path)).status, 200);
   }
 });

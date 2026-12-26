@@ -11,6 +11,7 @@ import { Problem } from './accounts.mjs';
 const publicFiles = new Map([
   ['/', 'index.html', 'text/html'], ['/app.js', 'app.js', 'text/javascript'],
   ['/style.css', 'style.css', 'text/css'], ['/valley.svg', 'valley.svg', 'image/svg+xml'],
+  ['/ncaptcha.svg', 'ncaptcha.svg', 'image/svg+xml'],
   ['/favicon.svg', 'favicon.svg', 'image/svg+xml'], ['/favicon.ico', 'favicon.ico', 'image/x-icon'],
   ['/apple-touch-icon.png', 'apple-touch-icon.png', 'image/png']
 ].map(([path, file, type]) => [path, { type, data: readFileSync(new URL('./public/' + file, import.meta.url)) }]));
@@ -232,7 +233,7 @@ export function createApp({
       throw new Problem('请求来源无效。', 403);
     if (req.url.startsWith('/captcha/')) {
       // Version the script, its shadow DOM stylesheet and its worker together. Keep old asset URLs valid.
-      req.url = req.url.replace(/^\/captcha\/assets\/1e2827f\//, '/captcha/assets/');
+      req.url = req.url.replace(/^\/captcha\/assets\/(?:1e2827f|f1f69ae1)\//, '/captcha/assets/');
       if (!req.url.startsWith('/captcha/assets/') || req.method === 'POST')
         throttle('captcha:' + clientIp(req), 120);
       if (await captchaHttp(req, res)) return;
