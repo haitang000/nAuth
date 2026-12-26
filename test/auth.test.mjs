@@ -457,9 +457,9 @@ test('重置码在写入前失效时拒绝提交，过期后不开放重新注�
 test('旧配置默认单击验证，图片模式保留一轮和私有题库，非法模式不能关闭验证', () => {
   assert.equal(resolveCaptchaOptions(captchaOptions()).mode, 'click');
   assert.equal(captchaOptions('click', 'private').imagesDir, undefined);
-  for (const mode of ['strict', 'normal', ' IMAGE ']) {
+  for (const mode of ['strict', 'normal', ' IMAGE ', 'puzzle']) {
     const config = resolveCaptchaOptions(captchaOptions(mode, 'private'));
-    assert.equal(config.mode, 'strict');
+    assert.equal(config.mode, mode === 'puzzle' ? 'puzzle' : 'strict');
     assert.equal(config.challengeRounds, 1);
     assert.equal(config.requireIntent, true);
     assert.equal(config.imagesDir, 'private');
@@ -482,17 +482,26 @@ test('默认单击模式由服务端决定，校验操作绑定并拒绝缺少�
   assert.deepEqual(messages, []);
 });
 
-test('严格模式发题、静态资源和伪造令牌拒绝', async t => {
-  const { post, open, messages } = await setup(t, captchaOptions('strict'));
-  assert.match((await post('/')).body, /rel="icon".*favicon\.svg/);
+test('登录表单使用提交按钮，组件脚本、样式和 Worker 均可从同一版本目录加载', async t => {
+  const { post } = await setup(t);
+  const html = (await post('/')).body;
+  assert.match(html, /rel="icon".*favicon\.svg/);
+  assert.match(html, /<button id="submit" type="submit">/);
+  assert.doesNotMatch(html, /id="verification"/);
+  const [, folder] = html.match(/src="(\/captcha\/assets\/[a-f0-9]+\/)captcha\.js"/);
   assert.match((await post('/favicon.svg')).body, /<svg /);
   assert.ok((await post('/favicon.ico')).body.startsWith('\x00\x00\x01\x00\x02\x00'));
   assert.equal((await post('/apple-touch-icon.png')).body.slice(1, 4), 'PNG');
-  for (const path of ['/', '/style.css', '/app.js', '/valley.svg', '/captcha/assets/captcha.js?v=417ea44', '/captcha/assets/pow-worker.js']) {
+  for (const path of ['/style.css', '/app.js', '/valley.svg', '/captcha/assets/captcha.js?v=417ea44',
+    folder + 'captcha.js', folder + 'captcha.css', folder + 'pow-worker.js']) {
     assert.equal((await post(path)).status, 200);
   }
+});
+
+for (const mode of ['strict', 'puzzle']) test(mode + ' 发题并拒绝伪造令牌', async t => {
+  const { post, open, messages } = await setup(t, captchaOptions(mode));
   const ticket = open();
-  assert.equal((await post('/api/session', { ticket })).body.captchaMode, 'strict');
+  assert.equal((await post('/api/session', { ticket })).body.captchaMode, mode);
   const { body: { intent } } = await post('/api/intent', { ticket });
   const pow = await post('/captcha/v1/pow', { action: 'bind', intent });
   assert.equal(pow.status, 200);

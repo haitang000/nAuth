@@ -1,5 +1,6 @@
 import { assessChallengeTrajectory, passesKeyboardBehavior, validSignals } from './signals.js';
-import { keyboardAngle } from './client/keyboard.js';
+import { keyboardValue } from './client/keyboard.js';
+import { validPosition } from './puzzle-layout.js';
 import { assessRequestContext } from './request-assessment.js';
 
 const dimension = (status = 'unavailable', metrics = {}) => ({ status, metrics });
@@ -14,8 +15,10 @@ export function assessChallengeBehavior(input, { elapsedMs, requestHeaders, freq
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     dimensions.integrity = dimension('fail'); reasons.push('SIGNALS_INVALID'); return result();
   }
-  const { angle, pointer = 'mouse', trajectory = null, keyboard = null, hints = null, formBehavior = null } = input;
-  if (!Number.isFinite(angle) || Math.abs(angle) > 360000 || !['mouse', 'touch', 'pen', 'keyboard'].includes(pointer) || !validSignals(trajectory, formBehavior, hints)) {
+  const { angle, position, pointer = 'mouse', trajectory = null, keyboard = null, hints = null, formBehavior = null } = input;
+  const puzzle = position !== undefined;
+  const validAnswer = puzzle ? angle === undefined && validPosition(position) : Number.isFinite(angle) && Math.abs(angle) <= 360000;
+  if (!validAnswer || !['mouse', 'touch', 'pen', 'keyboard'].includes(pointer) || !validSignals(trajectory, formBehavior, hints)) {
     dimensions.integrity = dimension('fail'); reasons.push('SIGNALS_INVALID'); return result();
   }
   dimensions.integrity = dimension('pass');
@@ -46,13 +49,13 @@ export function assessChallengeBehavior(input, { elapsedMs, requestHeaders, freq
   }
 
   if (pointer === 'keyboard') {
-    // 混合输入中的任意指针记录也必须通过，不能用 startAngle:0 掩盖低质量指针轨迹。
-    const passed = (!trajectory || pointerPasses) && passesKeyboardBehavior(keyboard, angle, elapsedMs ?? Infinity, pointerPasses);
+    // 混合输入中的任意指针记录也必须通过，不能用零起点掩盖低质量指针轨迹。
+    const passed = (!trajectory || pointerPasses) && passesKeyboardBehavior(keyboard, puzzle ? position : angle, elapsedMs ?? Infinity, pointerPasses, puzzle);
     const metrics = {};
     if (passed) {
-      let current = keyboard.startAngle, previousDirection = 0, corrections = 0;
+      let current = puzzle ? keyboard.startPosition : keyboard.startAngle, previousDirection = 0, corrections = 0;
       for (const event of keyboard.events) {
-        const next = keyboardAngle(current, event.key, event.control);
+        const next = keyboardValue(current, event.key, event.control, puzzle);
         // 图片区域跨越 0° 时仍沿原方向旋转；Home/End 是定位，不算反向修正。
         const direction = next === current ? 0 : ['ArrowLeft', 'ArrowDown', 'PageDown'].includes(event.key) ? -1 : ['ArrowRight', 'ArrowUp', 'PageUp'].includes(event.key) ? 1 : 0;
         if (event.key === 'Home' || event.key === 'End') previousDirection = 0;

@@ -60,7 +60,7 @@ time {
   padding: 3px 10px; border-radius: var(--control-radius); background: #e5f3ee; color: #18604d; font: bold 14px/1.6 monospace;
 }
 h1 { font-size: 26px; line-height: 1.3; margin: 0 0 6px; letter-spacing: -.4px }
-form h1, #verifyHeading { padding-inline-end: 74px; text-wrap: balance; outline: none }
+form h1 { padding-inline-end: 74px; text-wrap: balance; outline: none }
 p { margin: 0; color: #516861; overflow-wrap: anywhere }
 fieldset { margin: 21px 0 0; padding: 0; min-width: 0; border: 0 }
 label { display: block; font-size: 14px; font-weight: 600 }
@@ -80,20 +80,17 @@ button {
 }
 button:enabled:active { transform: scale(.975) }
 .feedback { overflow: clip; overflow-clip-margin: 5px }
-#challenge { display: grid; grid-template-columns: minmax(0, 1fr); padding-block: 7px }
+#captcha .captcha-host { display: block }
 #captcha {
-  justify-self: center; max-width: 100%;
   --captcha-accent: #137559;
   --captcha-radius: var(--control-radius);
   --captcha-button-radius: var(--control-radius);
   --captcha-dialog-radius: var(--panel-radius);
-  min-height: 48px;
 }
 .deviceNote { margin-bottom: 16px; font-size: 13px }
 #skipPassword { display: block; width: 100%; margin-top: 6px; padding: 10px; font-size: 14px }
-#error, #verifyError, #passwordError { color: #ab3021; font-size: 14px }
+#error, #passwordError { color: #ab3021; font-size: 14px }
 #error:not(:empty), #passwordError:not(:empty) { padding-bottom: 14px }
-#verifyError:not(:empty) { padding-top: 12px }
 button[type=submit] {
   display: flex; justify-content: center; align-items: center; gap: 12px;
   width: 100%; font-size: 16px; font-weight: 600; padding: 12px; border-radius: var(--control-radius);

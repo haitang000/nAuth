@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/style.css">
-  <script src="/captcha/assets/captcha.js?v=417ea44" defer></script>
+  <script src="/captcha/assets/1e2827f/captcha.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -24,6 +24,7 @@
       <form id="credentials" class="panel" hidden>
         <h1>密码登录</h1>
         <p id="message"></p>
+        <div id="device" hidden><b></b><button type="button" id="switch">使用密码登录</button></div>
         <fieldset>
           <label for="password">密码</label>
           <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="请输入密码">
@@ -39,22 +40,9 @@
         <p id="changeNote" class="deviceNote" hidden>修改后，所有浏览器都需要重新输入密码。当前游戏连接不受影响。</p>
         <label class="remember"><input type="checkbox" id="remember" checked><span></span></label>
         <div class="feedback"><p id="error" role="alert"></p></div>
-        <button type="submit">下一步 <span aria-hidden="true">→</span></button>
+        <button id="submit" type="submit">登录 <span aria-hidden="true">→</span></button>
+        <div class="feedback"><div id="captcha"></div></div>
       </form>
-      <section id="verification" class="panel" hidden aria-labelledby="verifyHeading">
-        <h1 id="verifyHeading" tabindex="-1">人机验证</h1>
-        <p id="verifyMessage"></p>
-        <div id="device"><b></b><button type="button" id="switch">返回修改</button></div>
-        <label class="remember" id="deviceRemember" hidden>
-          <input type="checkbox" checked><span></span>
-        </label>
-        <div class="feedback">
-          <div id="challenge">
-            <div id="captcha"></div>
-            <p id="verifyError" role="alert"></p>
-          </div>
-        </div>
-      </section>
       <form id="passwordReminder" class="panel" hidden aria-labelledby="reminderHeading">
         <h1 id="reminderHeading" tabindex="-1">建议修改密码</h1>
         <p>你的旧密码不足 10 位。建议现在为 <strong id="reminderPlayer"></strong> 设置新密码，也可以稍后修改。</p>

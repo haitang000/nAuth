@@ -1,4 +1,5 @@
-import { isRotationKey, keyboardAngle } from './client/keyboard.js';
+import { isSliderKey, keyboardValue } from './client/keyboard.js';
+import { validPosition } from './puzzle-layout.js';
 
 // 保留原有行为评分供分析使用；客户端自报分数不能作为免图片验证的授权依据。
 export function analyzeTrajectory(points, isTouch) {
@@ -144,19 +145,22 @@ export function assessChallengeTrajectory(points) {
 
 export function passesChallengeTrajectory(points) { return assessChallengeTrajectory(points).passed; }
 
-export function passesKeyboardBehavior(data, angle, elapsedMs, pointerPasses) {
-  if (!data || typeof data !== 'object' || Array.isArray(data) || !Number.isInteger(data.startAngle) || data.startAngle < 0 || data.startAngle > 359) return false;
-  if (data.startAngle !== 0 && !pointerPasses) return false;
+export function passesKeyboardBehavior(data, value, elapsedMs, pointerPasses, puzzle = false) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  let current = puzzle ? data.startPosition : data.startAngle;
+  if (puzzle ? !validPosition(current) : !Number.isInteger(current) || current < 0 || current > 359) return false;
+  if (current !== 0 && !pointerPasses) return false;
   if (!Array.isArray(data.events) || !data.events.length || data.events.length > 512) return false;
-  let previous = -1, current = data.startAngle;
+  let previous = -1;
   for (const [i, event] of data.events.entries()) {
-    if (!event || !isRotationKey(event.key) || !['range', 'stage'].includes(event.control) ||
+    if (!event || !isSliderKey(event.key) || !['range', 'stage'].includes(event.control) ||
       !Number.isFinite(event.t) || event.t <= previous || event.t < 0 || event.t > elapsedMs + 250) return false;
     if (event.key === 'Enter' && i !== data.events.length - 1) return false;
-    current = keyboardAngle(current, event.key, event.control);
+    current = keyboardValue(current, event.key, event.control, puzzle);
     previous = event.t;
   }
-  return data.events.at(-1).key === 'Enter' && previous >= 80 && Math.abs(((angle % 360) + 360) % 360 - current) < 1e-6;
+  const target = puzzle ? value : ((value % 360) + 360) % 360;
+  return data.events.at(-1).key === 'Enter' && previous >= 80 && Math.abs(target - current) < 1e-6;
 }
 
 /**

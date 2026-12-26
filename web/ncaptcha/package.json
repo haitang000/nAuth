@@ -1,7 +1,7 @@
 {
   "name": "@haitang000/ncaptcha",
   "version": "0.2.0",
-  "description": "nCaptcha：可自托管、零运行时依赖的行为分析、PoW 与图片回正验证码",
+  "description": "nCaptcha：可自托管、零运行时依赖的单击、图片回正与滑块拼图验证码",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -57,6 +57,8 @@
   ],
   "scripts": {
     "build": "node scripts/build.js",
+    "preview": "npm run build && node test/preview.js",
+    "preview:puzzle": "npm run preview",
     "build:workers": "node scripts/build-workers.js",
     "workers:dev": "wrangler dev",
     "workers:check": "wrangler deploy --dry-run --outdir .workers/bundle",

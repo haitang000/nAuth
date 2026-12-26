@@ -231,6 +231,8 @@ export function createApp({
     if (req.method === 'POST' && (req.headers.origin !== origin || req.headers['sec-fetch-site'] === 'cross-site'))
       throw new Problem('请求来源无效。', 403);
     if (req.url.startsWith('/captcha/')) {
+      // Version the script, its shadow DOM stylesheet and its worker together. Keep old asset URLs valid.
+      req.url = req.url.replace(/^\/captcha\/assets\/1e2827f\//, '/captcha/assets/');
       if (!req.url.startsWith('/captcha/assets/') || req.method === 'POST')
         throttle('captcha:' + clientIp(req), 120);
       if (await captchaHttp(req, res)) return;

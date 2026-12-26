@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { isIP } from 'node:net';
 import { obscurePuzzle, rotatePuzzleToPng } from './image-codec.js';
+import { createSliderPuzzle } from './slider-puzzle.js';
+import { validPosition } from './puzzle-layout.js';
 import { validSignals } from './signals.js';
 import { assessChallengeBehavior } from './assessment.js';
 import { assessRequestContext } from './request-assessment.js';
@@ -14,13 +16,14 @@ import { createIntents, sameContext } from './intents.js';
 export { createMemoryStore, CaptchaError };
 
 const defaults = Object.freeze({
-  enabled: true, mode: 'strict', powBits: 20, tolerance: 10, minSolveMs: 1000,
+  enabled: true, mode: 'strict', powBits: 20, tolerance: 10, puzzleTolerance: 4, minSolveMs: 1000,
   minTokenAgeMs: 300, tokenTtlMs: 300000, challengeTtlMs: 300000, powTtlMs: 120000,
   maxChallengesPerIp: 3, challengeRounds: 2, challengeTries: 1, rateLimit: 60, rateWindowMs: 600000,
   challengeRateLimit: 10, sessionChallengeRateLimit: 5, intentTtlMs: 600000, requireIntent: false,
   requirePrivateImages: false, minPrivateImages: 32,
 });
-const modes = ['strict', 'normal', 'click'];
+const modes = ['strict', 'normal', 'click', 'puzzle'];
+const pngUrl = image => `data:image/png;base64,${image.toString('base64')}`;
 const solveTtl = (config, mode) => mode === 'click' ? config.powTtlMs : config.challengeTtlMs;
 export function angleDiff(a, b) { return ((a - b) % 360 + 540) % 360 - 180; }
 function zeroBits(bytes) {
@@ -43,7 +46,7 @@ export function resolveCaptchaOptions(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('配置必须为对象');
   const config = { ...defaults, ...options };
   const ranges = {
-    powBits: [0, 28], tolerance: [1, 30], minSolveMs: [0, 600000], minTokenAgeMs: [0, 600000],
+    powBits: [0, 28], tolerance: [1, 30], puzzleTolerance: [1, 10], minSolveMs: [0, 600000], minTokenAgeMs: [0, 600000],
     tokenTtlMs: [1, 86400000], challengeTtlMs: [1, 86400000], powTtlMs: [1, 86400000],
     maxChallengesPerIp: [1, 100], challengeRounds: [1, 5], challengeTries: [1, 10], rateLimit: [1, 100000], rateWindowMs: [1, 86400000],
     challengeRateLimit: [1, 100000], sessionChallengeRateLimit: [1, 100000], intentTtlMs: [1, 86400000], minPrivateImages: [1, 100000],
@@ -67,10 +70,10 @@ export function createCaptchaCore(options = {}, loadPictures) {
   let pictures, method;
   function setMode(value) {
     ensureOpen();
-    if (!modes.includes(value)) throw invalid('mode 只能是 normal、strict 或 click');
-    const next = value === 'click' ? 'click' : 'image';
+    if (!modes.includes(value)) throw invalid('mode 只能是 normal、strict、puzzle 或 click');
+    const next = value === 'strict' || value === 'normal' ? 'image' : value;
     if (config.minSolveMs >= solveTtl(config, value)) throw invalid('最短等待必须小于对应有效期');
-    if (config.enabled && next === 'image' && !pictures) {
+    if (config.enabled && next !== 'click' && !pictures) {
       const pool = loadPictures(config);
       if (!pool.length) throw new Error('未找到可解码的 PNG 题图，请检查 imagesDir');
       pictures = pool;
@@ -182,7 +185,7 @@ export function createCaptchaCore(options = {}, loadPictures) {
     await reputation(ctx.ip, true);
     throw new CaptchaError('BEHAVIOR_REJECTED', '未能确认本次点击，请重试', 403);
   }
-  async function challenge(ctx, agentTicket, requestAssessment, solved) {
+  async function challenge(ctx, agentTicket, requestAssessment, challengeMethod, solved) {
     const id = crypto.randomBytes(16).toString('hex');
     const round = solved ? (solved.round ?? 1) + 1 : 1;
     const expiresAt = Math.min(now() + config.challengeTtlMs, ctx.intentExpiresAt ?? Infinity, solved?.expiresAt ?? Infinity);
@@ -203,15 +206,18 @@ export function createCaptchaCore(options = {}, loadPictures) {
       const skipEarlier = pictures.length > 1 && Number.isInteger(earlier) && earlier >= 0 && earlier < pictures.length;
       let pictureIndex = crypto.randomInt(pictures.length - Number(skipEarlier));
       if (skipEarlier && pictureIndex >= earlier) pictureIndex++;
-      const answer = crypto.randomInt(360);
-      const image = rotatePuzzleToPng(obscurePuzzle(pictures[pictureIndex]), answer);
+      const picture = obscurePuzzle(pictures[pictureIndex]);
+      const puzzle = challengeMethod === 'puzzle' ? createSliderPuzzle(picture) : null;
+      const answer = puzzle?.answer ?? crypto.randomInt(360);
+      const image = puzzle?.image ?? rotatePuzzleToPng(picture, answer);
       const createdAt = now(), ttlMs = expiresAt - createdAt;
       if (ttlMs <= config.minSolveMs) throw new CaptchaError('CHALLENGE_EXPIRED', '图片挑战已过期，请重新验证');
-      await store.set(key('challenge', id), { ...ctx, agentTicket, requestAssessment, round, pictureIndex, answer, createdAt, expiresAt, tries: config.challengeTries }, ttlMs);
+      await store.set(key('challenge', id), { ...ctx, agentTicket, requestAssessment, method: challengeMethod, round, pictureIndex, answer, createdAt, expiresAt, tries: config.challengeTries }, ttlMs);
       const agent = await agentLures.advance(ctx, agentTicket, ttlMs, id);
       const expiresInMs = expiresAt - now();
       if (expiresInMs <= 0) throw new CaptchaError('CHALLENGE_EXPIRED', '图片挑战已过期，请重新验证');
-      return { challenge: { id, image: `data:image/png;base64,${image.toString('base64')}`, expiresInMs, round, rounds: config.challengeRounds, ...(agent ? { agent } : {}) } };
+      return { challenge: { id, image: pngUrl(image), expiresInMs, round, rounds: config.challengeRounds,
+        ...(puzzle ? { mode: 'puzzle', piece: pngUrl(puzzle.piece), pieceY: puzzle.pieceY } : {}), ...(agent ? { agent } : {}) } };
     } catch (err) { await store.delete(key('challenge', id)); await release(ctx.ip, id); throw err; }
   }
   return {
@@ -274,31 +280,36 @@ export function createCaptchaCore(options = {}, loadPictures) {
       await enforceIp(ctx);
       // normal 仍是 strict 的兼容别名，请求体不能选择免图片验证。
       const requestAssessment = assessRequestContext(hints, { requestHeaders: input.requestHeaders, frequency, nowMs: now() });
-      return challenge(ctx, accepted.agentTicket, higherRisk(accepted.requestAssessment, requestAssessment));
+      return challenge(ctx, accepted.agentTicket, higherRisk(accepted.requestAssessment, requestAssessment), accepted.method ?? 'image');
     },
     async solveChallenge(input) {
       const { ctx, frequency } = await context(input);
-      if (method !== 'image') throw invalid('当前模式不支持图片挑战');
+      if (method === 'click') throw invalid('当前模式不支持图片挑战');
+      const challengeMethod = method, puzzle = challengeMethod === 'puzzle';
       const agentDetected = hasAgentSignal(input);
-      const { id, angle, pointer = 'mouse', trajectory = null, hints = null, keyboard = null } = input;
-      if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) || !Number.isFinite(angle) || Math.abs(angle) > 360000 || !['mouse', 'touch', 'pen', 'keyboard'].includes(pointer)) throw invalid();
+      const { id, angle, position, pointer = 'mouse', trajectory = null, hints = null, keyboard = null } = input;
+      const validAnswer = puzzle ? angle === undefined && validPosition(position)
+        : position === undefined && Number.isFinite(angle) && Math.abs(angle) <= 360000;
+      if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) || !validAnswer || !['mouse', 'touch', 'pen', 'keyboard'].includes(pointer)) throw invalid();
       if (!agentDetected && !validSignals(trajectory, null, hints)) { await reputation(ctx.ip, true); throw invalid(); }
       const result = await store.update(key('challenge', id), record => {
         if (!record || record.expiresAt <= now()) return { result: { code: 'CHALLENGE_EXPIRED' } };
         // 绑定不符只拒绝本次请求：保留挑战、剩余次数与 IP 名额，避免他人借此销毁有效挑战。
-        if (!same(record, ctx)) return { value: record, ttlMs: record.expiresAt - now(), result: { code: 'BINDING_MISMATCH' } };
+        if (!same(record, ctx) || (record.method ?? 'image') !== challengeMethod) return { value: record, ttlMs: record.expiresAt - now(), result: { code: 'BINDING_MISMATCH' } };
         if (record.agentDetected) return { value: record, ttlMs: record.expiresAt - now(), result: { code: 'BOT_DETECTED', source: record.agentDetected } };
         if (agentDetected) return { result: { code: 'BOT_DETECTED', releaseIp: record.ip } };
         if (now() - record.createdAt < config.minSolveMs) return { value: record, ttlMs: record.expiresAt - now(), result: { code: 'TOO_FAST', retryAfterMs: config.minSolveMs - (now() - record.createdAt) } };
-        const tolerance = config.tolerance;
         const elapsedMs = now() - record.createdAt;
-        const assessment = assessChallengeBehavior({ angle, pointer, trajectory, hints, keyboard }, { elapsedMs, requestHeaders: input.requestHeaders, frequency, nowMs: now() });
+        const assessment = assessChallengeBehavior({ angle, position, pointer, trajectory, hints, keyboard }, { elapsedMs, requestHeaders: input.requestHeaders, frequency, nowMs: now() });
         const behaviorPasses = assessment.passed;
         record.requestAssessment = higherRisk(record.requestAssessment, { risk: assessment.risk,
           dimensions: Object.fromEntries(['browser', 'timezone', 'headers', 'frequency', 'language'].map(name => [name, assessment.dimensions[name]])) });
-        if (behaviorPasses && Math.abs(angleDiff(angle, -record.answer)) <= tolerance) return { result: { solved: record, releaseIp: record.ip } };
+        const matches = puzzle ? Math.abs(position - record.answer) <= config.puzzleTolerance
+          : Math.abs(angleDiff(angle, -record.answer)) <= config.tolerance;
+        if (behaviorPasses && matches) return { result: { solved: record, releaseIp: record.ip } };
         record.tries--;
-        const code = !record.tries ? 'CHALLENGE_EXHAUSTED' : behaviorPasses ? 'ANGLE_INCORRECT' : 'BEHAVIOR_REJECTED';
+        const incorrect = puzzle ? 'POSITION_INCORRECT' : 'ANGLE_INCORRECT';
+        const code = !record.tries ? 'CHALLENGE_EXHAUSTED' : behaviorPasses ? incorrect : 'BEHAVIOR_REJECTED';
         return { value: record.tries ? record : undefined, ttlMs: record.expiresAt - now(), result: { code, triesRemaining: record.tries, releaseIp: record.tries ? undefined : record.ip } };
       });
       if (result.releaseIp) await release(result.releaseIp, id);
@@ -306,12 +317,13 @@ export function createCaptchaCore(options = {}, loadPictures) {
         // 正常松手可能早于最低等待时间；保留限流，但不把等待重试记作验证失败。
         if (result.code !== 'TOO_FAST' && !result.source) await reputation(ctx.ip, true);
         if (result.code === 'BOT_DETECTED') throw botDetected(result.source);
-        const message = { ANGLE_INCORRECT: '方向还未回正，请微调后重试', BEHAVIOR_REJECTED: '操作轨迹异常，请重新拖动完成验证', TOO_FAST: '请稍等再提交' }[result.code] ?? '挑战无效或已过期，请重新验证';
+        const message = { POSITION_INCORRECT: '拼图未对齐，请重试', ANGLE_INCORRECT: '方向还未回正，请微调后重试', BEHAVIOR_REJECTED: '操作轨迹异常，请重新拖动完成验证', TOO_FAST: '请稍等再提交' }[result.code] ?? '挑战无效或已过期，请重新验证';
         throw new CaptchaError(result.code, message, 400, { triesRemaining: result.triesRemaining, retryAfterMs: result.retryAfterMs });
       }
       const solved = result.solved, solvedRounds = solved.round ?? 1;
-      if (solvedRounds < config.challengeRounds) return challenge(ctx, solved.agentTicket, solved.requestAssessment, solved);
-      return mint(ctx, solved.agentTicket, solved.requestAssessment, solvedRounds);
+      const verifiedBy = solved.method ?? 'image';
+      if (solvedRounds < config.challengeRounds) return challenge(ctx, solved.agentTicket, solved.requestAssessment, verifiedBy, solved);
+      return mint(ctx, solved.agentTicket, solved.requestAssessment, solvedRounds, verifiedBy);
     },
     async cancelChallenge(input) {
       const { ctx } = await context(input);
@@ -330,7 +342,7 @@ export function createCaptchaCore(options = {}, loadPictures) {
         // A mismatched IP/action must not invalidate a token bound to another context.
         if (!same(record, ctx)) return { value: record, ttlMs: record.expiresAt - now(), result: false };
         if (config.enabled && ((record.method ?? 'image') !== method ||
-          (method === 'image' && (record.solvedRounds ?? 1) < config.challengeRounds))) return { result: false };
+          (method !== 'click' && (record.solvedRounds ?? 1) < config.challengeRounds))) return { result: false };
         if (now() - record.issuedAt < config.minTokenAgeMs) return { value: record, ttlMs: record.expiresAt - now(), result: false };
         return { result: record };
       });

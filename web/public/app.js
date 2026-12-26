@@ -2,11 +2,13 @@
 const $ = selector => document.querySelector(selector);
 const ticket = location.hash.slice(1);
 history.replaceState(null, '', '/');
+// Opening another game link in the same tab may change only its fragment.
+window.addEventListener('hashchange', () => {
+  if (/^#[\w-]{43}$/.test(location.hash)) location.reload();
+});
 const form = $('#credentials');
 const passwordReminder = $('#passwordReminder');
-const verification = $('#verification');
 const captchaBox = $('#captcha');
-const back = $('#switch');
 const clock = $('time');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const ease = 'cubic-bezier(.22,.76,.24,1)';
@@ -163,11 +165,13 @@ async function start() {
   const resetting = action === 'reset_password';
   const retryChange = '请在游戏中重新输入 /nauth changepassword。';
   const end = started + remaining;
-  const next = form.querySelector('button[type=submit]');
+  const next = $('#submit');
+  const fields = form.querySelector('fieldset');
+  let useDevice = action === 'login' && remembered;
   let retryAt = Date.now() + retryAfter * 1000;
   function updateCooldown() {
     const seconds = Math.ceil((retryAt - Date.now()) / 1000);
-    if (seconds > 0) {
+    if (!useDevice && seconds > 0) {
       next.disabled = true;
       $('#error').textContent = '密码错误次数过多，请在 ' + seconds + ' 秒后重试。';
     } else if (next.disabled) {
@@ -209,42 +213,28 @@ async function start() {
     $('#confirmRow').hidden = false;
     $('#confirm').required = true;
   }
-  for (const hint of document.querySelectorAll('.remember span')) {
-    hint.textContent = '在这台设备上记住我 ' + days + ' 天';
+  $('.remember span').textContent = '在这台设备上记住我 ' + days + ' 天';
+  const label = bind ? '注册并登录' : changing ? '保存新密码' : resetting ? '重置并登录' : '登录';
+  next.firstChild.textContent = label;
+  if (useDevice) {
+    $('#credentials h1').textContent = '欢迎回来';
+    $('#message').hidden = true;
+    $('#device b').textContent = player;
+    $('#device').hidden = false;
+    fields.disabled = fields.hidden = true;
+    next.firstChild.textContent = '确认登录';
   }
-  $('#verifyMessage').textContent = bind
-    ? '通过后会自动注册并登录。'
-    : '通过后会自动以 ' + player + ' 的身份进入游戏。';
-  if (changing) $('#verifyMessage').textContent = '完成验证后将核对旧密码并保存新密码。';
-  if (resetting) $('#verifyMessage').textContent = '完成验证后将核对重置码，保存新密码并登录。';
-  if (clickMode) $('#verifyHeading').textContent = '点击立即验证';
-  let useDevice = action === 'login' && remembered;
   let submitting = false;
   let reminder;
 
-  function showCredentials(message = '') {
-    if (useDevice) $('#remember').checked = $('#deviceRemember input').checked;
+  function switchToPassword() {
     useDevice = false;
-    widget.reset();
-    $('#error').textContent = message;
+    $('#credentials h1').textContent = '密码登录';
+    $('#message').hidden = false;
+    $('#device').hidden = true;
+    fields.disabled = fields.hidden = false;
+    next.firstChild.textContent = label;
     updateCooldown();
-    slide(form);
-    $('#password').focus({ preventScroll: true });
-  }
-
-  function showVerification() {
-    $('#device b').textContent = player;
-    $('#deviceRemember').hidden = !useDevice;
-    back.textContent = useDevice ? '使用密码登录' : '返回修改';
-    $('#verifyError').textContent = '';
-    slide(verification);
-    $('#verifyHeading').focus({ preventScroll: true });
-  }
-
-  // Only the image challenge can start automatically. The click widget records its own activation.
-  function startVerification() {
-    showVerification();
-    if (!clickMode) void widget.verify().catch(() => {}); // Errors are displayed by nCaptcha.
   }
 
   function showReminder(message = '') {
@@ -287,11 +277,14 @@ async function start() {
   };
   $('#skipPassword').onclick = () => void completeReminder('skip');
 
-  // Both operations require a fresh nCaptcha result bound to the current action.
+  // Only the widget's success callback can start a login or password change.
   async function submitVerified(token) {
-    if (done || submitting || current !== verification || !token) return;
+    if (done || submitting || current !== form || !token) return;
+    if (!validCredentials()) {
+      widget.reset();
+      return;
+    }
     submitting = true;
-    $('#verifyError').textContent = '';
     try {
       if (changing) {
         await withLoader('正在修改密码…', 'change-password', {
@@ -303,12 +296,14 @@ async function start() {
       const credentials = resetting
         ? { resetCode: $('#password').value.trim(), newPassword: $('#replacement').value }
         : useDevice ? { useDevice: true } : { password: $('#password').value };
-      const remember = $(useDevice ? '#deviceRemember input' : '#remember').checked;
+      const remember = $('#remember').checked;
       const result = await withLoader(resetting ? '正在重置密码并登录…' : bind ? '正在注册并登录…' : '正在登录…',
         'login', { ...credentials, token, remember });
       if (done) return;
       if (result.reminder) {
         reminder = result.reminder;
+        widget.destroy();
+        widget = null;
         $('#password').value = '';
         return showReminder();
       }
@@ -318,58 +313,73 @@ async function start() {
       if (error.reopen) return finish('请稍后重试', error.message);
       if (error.status === 410) return finish('链接已失效', changing ? retryChange : error.message);
       clock.hidden = false;
-      if (error.retryAfter || [400, 401, 409].includes(error.status)) {
-        if (error.retryAfter) retryAt = Date.now() + error.retryAfter * 1000;
-        if (error.status === 401 || error.retryAfter) $('#password').value = '';
-        showCredentials(error.message);
-      } else {
-        widget.reset();
-        showVerification();
-        $('#verifyError').textContent = error.status ? error.message : '连接失败，请检查网络后重新验证。';
+      widget.reset();
+      if (error.retryAfter) retryAt = Date.now() + error.retryAfter * 1000;
+      if (error.status === 401 || error.retryAfter) {
+        if (useDevice) switchToPassword();
+        $('#password').value = '';
       }
+      $('#error').textContent = error.status ? error.message : '连接失败，请检查网络后重试。';
+      updateCooldown();
+      slide(form);
+      (useDevice ? next : $('#password')).focus({ preventScroll: true });
     } finally {
       submitting = false;
     }
   }
 
-  widget = Captcha.render(captchaBox, {
-    form, action, prewarm: clickMode,
-    intent: async signal => (await api('intent', {}, signal)).intent,
-    onSuccess: submitVerified,
-    onError(error) {
-      if (error.status === 410 && current === verification)
-        finish('链接已失效', changing ? retryChange : error.message);
-    },
-    onStateChange(state) {
-      if (state === 'loading') $('#verifyError').textContent = '';
-    }
-  });
-  back.onclick = () => {
-    if (!done && !submitting && current === verification) showCredentials();
-  };
-  form.onsubmit = event => {
-    event.preventDefault();
-    if (done || submitting || current !== form || next.disabled) return;
+  function validCredentials() {
+    if (done || submitting || current !== form || next.disabled) return false;
     $('#error').textContent = '';
+    if (!form.reportValidity()) return false;
     if (changing && $('#replacement').value === $('#password').value) {
       $('#error').textContent = '新密码不能与旧密码相同。';
       $('#replacement').focus();
-      return;
+      return false;
     }
     if (resetting && $('#replacement').value === $('#password').value.trim()) {
       $('#error').textContent = '请勿将重置码用作新密码。';
       $('#replacement').focus();
-      return;
+      return false;
     }
     if ((bind || changing || resetting) && $('#confirm').value !== $(bind ? '#password' : '#replacement').value) {
       $('#error').textContent = '两次输入的密码不一致。';
       $('#confirm').focus();
-      return;
+      return false;
     }
-    startVerification();
+    return true;
+  }
+
+  $('#switch').onclick = () => {
+    if (done || submitting || current !== form || !useDevice) return;
+    const before = form.getBoundingClientRect().height;
+    widget.reset();
+    $('#error').textContent = '';
+    switchToPassword();
+    resize(form.parentElement, before, form.getBoundingClientRect().height);
+    $('#password').focus({ preventScroll: true });
   };
-  if (useDevice) startVerification();
-  else slide(form);
+  // Run custom checks before nCaptcha sees the button event. Never fall back to a native form POST/GET.
+  form.onsubmit = event => event.preventDefault();
+  next.addEventListener('click', event => {
+    if (!validCredentials()) event.preventDefault();
+  });
+  form.addEventListener('keydown', event => {
+    if (!clickMode || event.key !== 'Enter' || event.isComposing || event.target.type !== 'password') return;
+    // An implicit click from a password field lacks the button's keyboard activation record.
+    event.preventDefault();
+    if (validCredentials()) next.focus();
+  });
+  widget = Captcha.render(captchaBox, {
+    form, action, trigger: next, prewarm: false,
+    intent: async signal => (await api('intent', {}, signal)).intent,
+    onSuccess: submitVerified,
+    onError(error) {
+      if (error.status === 410 && current === form)
+        finish('链接已失效', changing ? retryChange : error.message);
+    }
+  });
+  slide(form);
   clock.hidden = false;
   timer = setInterval(updateClock, 1000);
   updateClock();
