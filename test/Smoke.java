@@ -10,6 +10,15 @@ import java.util.Map;
 import java.util.Queue;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.MapMeta;
+import org.bukkit.map.MapPalette;
+import org.mockbukkit.mockbukkit.map.MapViewMock;
+import org.mockbukkit.mockbukkit.map.MapCanvasMock;
+import com.google.zxing.BinaryBitmap;
+import com.google.zxing.RGBLuminanceSource;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.qrcode.QRCodeReader;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.potion.PotionEffect;
@@ -19,6 +28,44 @@ import org.mockbukkit.mockbukkit.*;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 public class Smoke {
+    // MockBukkit leaves map center accessors unimplemented.
+    static final class MapServer extends ServerMock {
+        MapViewMock view;
+        @Override public MapViewMock createMap(org.bukkit.World world) {
+            if (view != null) throw new AssertionError("allocated multiple map IDs");
+            return view = new MapViewMock(world, 7) {
+                int x, z;
+                @Override public void setCenterX(int n) { x = n; }
+                @Override public void setCenterZ(int n) { z = n; }
+                @Override public int getCenterX() { return x; }
+                @Override public int getCenterZ() { return z; }
+            };
+        }
+        @Override public MapViewMock getMap(int id) { return id == 7 ? view : null; }
+    }
+
+    @SuppressWarnings("deprecation")
+    static void scanMap(MapServer server, PlayerMock p, Object token) throws Exception {
+        for (int i = 0; i < 100 && p.getInventory().getItemInMainHand().getType() != Material.FILLED_MAP; i++) {
+            Thread.sleep(10);
+            server.getScheduler().performTicks(2);
+        }
+        var item = p.getInventory().getItemInMainHand();
+        if (item.getType() != Material.FILLED_MAP || !(item.getItemMeta() instanceof MapMeta meta)
+                || meta.getMapView() != server.view || !server.view.isLocked())
+            throw new AssertionError("missing login map");
+        var renderer = server.view.getRenderers().get(0);
+        if (!renderer.isContextual()) throw new AssertionError("public QR");
+        var canvas = new MapCanvasMock(server.view) {};
+        renderer.render(server.view, canvas, p);
+        var rgb = new int[128*128];
+        for (int y=0; y<128; y++) for (int x=0; x<128; x++)
+            rgb[y*128+x] = MapPalette.getColor(canvas.getPixel(x,y)).getRGB();
+        var image = new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(128,128,rgb)));
+        if (!new QRCodeReader().decode(image).getText().equals("http://127.0.0.1:8790/#"+token))
+            throw new AssertionError("QR does not match current web session");
+    }
+
     static final class NetworkPlayer extends PlayerMock {
         int transfers;
         byte[] reply;
@@ -47,13 +94,38 @@ public class Smoke {
         f.setAccessible(true);
         return f.get(o);
     }
+    static void crowdedInventory(MapServer server, NAuth plugin, boolean full) throws Exception {
+        var p = new PlayerMock(server, full ? "FullPack" : "LastSlot");
+        p.setAddress(new InetSocketAddress("127.0.0.1", 25567));
+        var inventory = p.getInventory();
+        for (int i=0; i<36; i++) inventory.setItem(i, new ItemStack(Material.DIAMOND, i+1));
+        if (full) inventory.setItemInOffHand(new ItemStack(Material.SHIELD));
+        var before = java.util.Arrays.stream(inventory.getContents())
+                .map(item -> item == null ? null : item.clone()).toArray(ItemStack[]::new);
+        server.addPlayer(p);
+        var session = ((Map<?,?>)field(plugin, "pending")).get(p.getUniqueId());
+        if (full) {
+            for (int i=0; i<100 && field(session, "qr")!=null; i++) {
+                Thread.sleep(10);
+                server.getScheduler().performTicks(2);
+            }
+            if (field(session, "qr")!=null || !java.util.Arrays.equals(before, inventory.getContents()))
+                throw new AssertionError("full inventory changed");
+        } else scanMap(server, p, field(session, "token"));
+        var expires = session.getClass().getDeclaredField("expires");
+        expires.setAccessible(true);
+        expires.setLong(session, 0);
+        server.getScheduler().performTicks(2);
+        if (p.isOnline() || !java.util.Arrays.equals(before, inventory.getContents()))
+            throw new AssertionError("inventory not restored on timeout");
+    }
     public static void main(String[] args) throws Exception {
         runSmoke(false);
         runSmoke(true);
     }
     @SuppressWarnings("unchecked")
     static void runSmoke(boolean proxy) throws Exception {
-        var server = MockBukkit.mock();
+        var server = MockBukkit.mock(new MapServer());
         try {
             NAuth plugin;
             if (proxy) {
@@ -80,13 +152,17 @@ public class Smoke {
             p.setWalkSpeed(0.31f);
             p.setFlySpeed(0.12f);
             p.setCollidable(true);
-            var target = new Location(world, 7.5, 90, -4.5);
+            var target = new Location(world, 7.5, 90, -4.5, 0, 45);
             world.getBlockAt(7,89,-5).setType(Material.STONE);
             var config = plugin.getConfig();
             config.set("waiting-point.world",world.getName());
             config.set("waiting-point.x",7);
             config.set("waiting-point.y",90);
             config.set("waiting-point.z",-5);
+            var sword = new ItemStack(Material.DIAMOND_SWORD);
+            var shield = new ItemStack(Material.SHIELD);
+            p.getInventory().setItemInMainHand(sword.clone());
+            p.getInventory().setItemInOffHand(shield.clone());
             server.addPlayer(p);
             byte[] nonce = new byte[SessionMessage.NONCE_BYTES];
             if (proxy) server.getMessenger().dispatchIncomingMessage(p, SessionMessage.CHANNEL,
@@ -113,6 +189,11 @@ public class Smoke {
             if (p.hasTeleported() || !p.hasPotionEffect(PotionEffectType.BLINDNESS)) throw new AssertionError("maintenance");
             var session = ((Map<?,?>)field(plugin, "pending")).get(p.getUniqueId());
             var token = field(session, "token");
+            scanMap(server, p, token);
+            if (!p.getInventory().getItemInOffHand().getType().isAir()) throw new AssertionError("offhand obstructed");
+            var held = new PlayerItemHeldEvent(p, 0, 1);
+            server.getPluginManager().callEvent(held);
+            if (!held.isCancelled()) throw new AssertionError("map slot switch allowed");
             var cmd = new PlayerCommandPreprocessEvent(p,"/op WebTester");
             server.getPluginManager().callEvent(cmd);
             if(!cmd.isCancelled()) throw new AssertionError("command allowed");
@@ -128,6 +209,8 @@ public class Smoke {
             System.out.println(reply.statusCode()+" "+reply.body());
             if(!reply.body().contains("WebTester")) throw new AssertionError("missing session");
             p.disconnect();
+            if (!sword.equals(p.getInventory().getItemInMainHand()) || !shield.equals(p.getInventory().getItemInOffHand()))
+                throw new AssertionError("hands not restored on quit");
             Thread.sleep(150);
             if(http.send(request,HttpResponse.BodyHandlers.ofString()).statusCode()!=410) throw new AssertionError("stale link");
             if (p.hasPotionEffect(PotionEffectType.BLINDNESS) || p.getWalkSpeed()!=.31f
@@ -141,6 +224,9 @@ public class Smoke {
             peer.setAddress(new InetSocketAddress("127.0.0.1",25566));
             peer.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS, 300, 2));
             server.addPlayer(peer);
+            var peerSession = ((Map<?,?>)field(plugin, "pending")).get(peer.getUniqueId());
+            scanMap(server, peer, field(peerSession, "token"));
+            scanMap(server, p, field(second, "token"));
             if (p.canSee(peer) || peer.canSee(p)) throw new AssertionError("waiting players overlap");
             var replies = (Queue<String>)field(field(plugin, "web"), "replies");
             // Simulate the authenticated web response at the game-side IPC boundary.
@@ -150,7 +236,15 @@ public class Smoke {
             replies.add("PASS "+p.getUniqueId()+" "+field(second, "token"));
             server.getScheduler().performTicks(2);
             if (!p.getLocation().equals(back)) throw new AssertionError("return failed: "+p.getLocation());
+            if (!sword.equals(p.getInventory().getItemInMainHand()) || !shield.equals(p.getInventory().getItemInOffHand())
+                    || p.getInventory().getItem(35) != null || p.getInventory().getItem(34) != null)
+                throw new AssertionError("hands not restored after pass");
             if (!p.canSee(peer) || !peer.canSee(p)) throw new AssertionError("visibility not restored");
+            var blank = new MapCanvasMock(server.view) {};
+            server.view.getRenderers().get(0).render(server.view, blank, p);
+            for (int y=0; y<128; y++) for (int x=0; x<128; x++)
+                if (blank.getPixel(x,y)!=blank.getPixel(0,0)) throw new AssertionError("QR survived login");
+            scanMap(server, peer, field(peerSession, "token"));
             if (p.hasPotionEffect(PotionEffectType.BLINDNESS) || p.getWalkSpeed()!=.31f
                     || p.getFlySpeed()!=.12f || !p.isCollidable()) throw new AssertionError("release cleanup");
             if (p.transfers != 0) throw new AssertionError("transfer delay ignored");
@@ -164,6 +258,8 @@ public class Smoke {
             var walk = new PlayerMoveEvent(p,back.clone(),back.clone().add(1,0,0));
             server.getPluginManager().callEvent(walk);
             if (walk.isCancelled()) throw new AssertionError("still locked after pass");
+            crowdedInventory(server, plugin, true);
+            crowdedInventory(server, plugin, false);
             p.setOp(true);
             plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"setspawn"});
             if (config.getInt("waiting-point.x")!=7) throw new AssertionError("slab accepted");

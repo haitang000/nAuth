@@ -8,12 +8,14 @@ import org.bukkit.command.*;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
 import org.bukkit.event.player.*;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
 import java.util.logging.Level;
 
 public class NAuth extends JavaPlugin implements Listener {
@@ -22,6 +24,7 @@ public class NAuth extends JavaPlugin implements Listener {
     private final Map<UUID, Session> pending = new HashMap<>();
     private WebProcess web;
     private WaitingArea area;
+    private LoginMaps maps;
     private ProxyTransfer transfer;
     private int maintenance;
     private String origin;
@@ -34,6 +37,7 @@ public class NAuth extends JavaPlugin implements Listener {
         final long expires;
         final WaitingArea.Stay stay;
         byte[] proxyReply;
+        Future<boolean[]> qr;
         Session(Player player, String token, int timeout, WaitingArea.Stay stay) {
             this.player = player;
             this.stay = stay;
@@ -49,6 +53,7 @@ public class NAuth extends JavaPlugin implements Listener {
         getServer().getScheduler().runTaskTimer(this, this::tick, 1L, 2L);
         try {
             saveDefaultConfig();
+            maps = new LoginMaps(this);
             getServer().getMessenger().registerOutgoingPluginChannel(this, SessionMessage.CHANNEL);
             getServer().getMessenger().registerIncomingPluginChannel(this, SessionMessage.CHANNEL,
                     (channel, player, data) -> onChallenge(player, data));
@@ -62,6 +67,8 @@ public class NAuth extends JavaPlugin implements Listener {
             timeout = getConfig().getInt("timeout-seconds");
             if (timeout < 30 || timeout > 900) throw new IllegalArgumentException("timeout-seconds 应在 30 到 900 之间");
             origin = getConfig().getString("public-url", "").trim().replaceAll("/+$", "");
+            if (maps.enabled() && origin.startsWith("http://"))
+                getLogger().warning("当前为本机调试地址。手机扫码需要配置手机可访问的 HTTPS public-url。");
             web = new WebProcess(this, origin);
             getLogger().info("正在启动本地验证服务…");
         } catch (Exception e) {
@@ -77,12 +84,15 @@ public class NAuth extends JavaPlugin implements Listener {
             transfer = null;
         }
         for (Session s : new ArrayList<>(pending.values())) reject(s, "验证服务已关闭");
+        if (maps != null) maps.close();
         if (web != null) web.close();
         pending.clear();
         verified.clear();
     }
 
     boolean locked(Player player) { return verified.get(player.getUniqueId()) != player; }
+
+    boolean loginMap(ItemStack item) { return maps != null && maps.marked(item); }
 
     private void onChallenge(Player player, byte[] data) {
         UUID id = player.getUniqueId();
@@ -133,12 +143,14 @@ public class NAuth extends JavaPlugin implements Listener {
         if (old != null) reject(old, "连接已更新");
         Session s;
         try {
+            maps.clearLeftovers(p);
             Location point = area.point();
             if (point == null) {
                 getLogger().severe("验证点不安全或世界未加载，请检查 waiting-point，确保完整方块上有两格空气。");
                 p.kickPlayer("验证点不可用，请联系服主");
                 return;
             }
+            if (maps.enabled()) point.setPitch(45);
             s = new Session(p, encoder.encodeToString(nonce), timeout, area.new Stay(p, point));
             pending.put(uuid, s);
             p.closeInventory();
@@ -163,11 +175,14 @@ public class NAuth extends JavaPlugin implements Listener {
         web.send("OPEN " + s.token + " " + uuid + " " + encoder.encodeToString(p.getName().getBytes(StandardCharsets.UTF_8))
                 + " " + s.expires + " " + p.getAddress().getAddress().getHostAddress());
         p.sendMessage("§a[nAuth] §f请在 " + timeout + " 秒内完成网页验证。请勿转发链接。");
+        s.qr = maps.prepare(loginUrl(s));
         prompt(s);
     }
 
+    private String loginUrl(Session s) { return origin + "/#" + s.token; }
+
     private void prompt(Session s) {
-        String url = origin + "/#" + s.token;
+        String url = loginUrl(s);
         try {
             ChatLink.show(s.player, url);
         } catch (LinkageError | UnsupportedOperationException unsupported) {
@@ -188,7 +203,7 @@ public class NAuth extends JavaPlugin implements Listener {
         }
     }
 
-    @EventHandler public void quit(PlayerQuitEvent e) {
+    @EventHandler(priority = EventPriority.LOWEST) public void quit(PlayerQuitEvent e) {
         Player p = e.getPlayer();
         UUID uuid = p.getUniqueId();
         if (verified.get(uuid) == p) {
@@ -201,6 +216,12 @@ public class NAuth extends JavaPlugin implements Listener {
 
     private boolean finish(Session s, boolean success) {
         if (!pending.remove(s.player.getUniqueId(), s)) return false;
+        if (s.qr != null) s.qr.cancel(false);
+        try {
+            maps.remove(s.player);
+        } catch (RuntimeException ex) {
+            getLogger().log(Level.WARNING, "清理验证地图失败", ex);
+        }
         boolean restored = false;
         try {
             restored = s.stay.leave();
@@ -268,7 +289,14 @@ public class NAuth extends JavaPlugin implements Listener {
         for (Session s : new ArrayList<>(pending.values())) {
             if (s.expires <= now) {
                 reject(s, "网页验证超时，请重新连接");
-            } else if (checkPoint) {
+                continue;
+            }
+            if (s.qr != null && s.qr.isDone()) {
+                Future<boolean[]> qr = s.qr;
+                s.qr = null;
+                maps.show(s.player, qr, origin.startsWith("http://"));
+            }
+            if (checkPoint) {
                 if (!WaitingArea.safe(s.stay.anchor)) reject(s, "验证点已发生变化，请重新连接");
                 else s.stay.blind();
             }

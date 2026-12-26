@@ -1,6 +1,6 @@
 import java.security.MessageDigest
 plugins { id 'java' }
-version = '1.1.0'
+version = '1.2.0'
 sourceSets.main.java.srcDir 'shared/src/main/java'
 evaluationDependsOn(':velocity')
 
@@ -24,7 +24,22 @@ def spigot = { String version, String buildId, String checksum ->
 }
 def oldest = spigot('1.14','20190513.225337-106','c668c15cf067b8beb17868b17d0d188c1142282fa1220ec0166c351956ff9a54')
 def newest = spigot('26.4.1','20261219.231127-2','632a9d35c6d2429e36023c726078a0b496984a9ac557da97b70b89fe9f6f67d6')
-dependencies { compileOnly oldest }
+configurations {
+    qrEncoder
+    compileOnly.extendsFrom qrEncoder
+    testRuntimeOnly.extendsFrom qrEncoder
+}
+dependencies {
+    qrEncoder 'io.nayuki:qrcodegen:1.8.0'
+    compileOnly oldest
+    testImplementation 'com.google.zxing:core:3.5.3'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.12.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.12.2'
+}
+jar {
+    from({ configurations.qrEncoder.collect { zipTree(it) } }) { include 'io/nayuki/qrcodegen/*.class' }
+}
+test { useJUnitPlatform() }
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release = 8
@@ -32,7 +47,7 @@ tasks.withType(JavaCompile).configureEach {
 }
 tasks.register('compileLatest', JavaCompile) {
     source = sourceSets.main.java
-    classpath = newest
+    classpath = newest + configurations.qrEncoder
     destinationDirectory = layout.buildDirectory.dir('latest')
 }
 tasks.register('webBundle', Zip) {
@@ -71,6 +86,7 @@ configurations { mock }
 dependencies {
     mock 'org.mockbukkit.mockbukkit:mockbukkit-v1.21:4.108.0'
     mock 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+    mock 'com.google.zxing:core:3.5.3'
 }
 tasks.register('smoke', JavaExec) {
     dependsOn jar

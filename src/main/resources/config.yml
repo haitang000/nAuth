@@ -10,6 +10,10 @@ trusted-proxies: []
 match-player-ip: true
 timeout-seconds: 180
 remember-days: 30
+# 验证时临时手持二维码地图。手机需要能访问 public-url，127.0.0.1 仅供本机测试。
+# 开启 IP 匹配时，请使用与游戏相同的网络扫码。聊天链接始终可用。
+qr-map:
+  enabled: true
 # 相对 plugins/nAuth 或使用绝对路径。留空使用 nCaptcha 自带题图。
 private-puzzles: ''
 # 留空时在主世界出生点附近寻找安全位置。管理员可站在石头上使用 /nauth setspawn。

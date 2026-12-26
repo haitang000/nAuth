@@ -68,6 +68,10 @@ final class Guard implements Listener {
     @EventHandler public void pickup(EntityPickupItemEvent e) { block(e, e.getEntity()); }
     @EventHandler public void book(PlayerEditBookEvent e) { block(e, e.getPlayer()); }
     @EventHandler public void swap(PlayerSwapHandItemsEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void held(PlayerItemHeldEvent e) { block(e, e.getPlayer()); }
+    @EventHandler public void death(PlayerDeathEvent e) {
+        if (locked(e.getEntity())) e.getDrops().removeIf(plugin::loginMap);
+    }
     @EventHandler public void consume(PlayerItemConsumeEvent e) { block(e, e.getPlayer()); }
     @EventHandler public void open(InventoryOpenEvent e) { block(e, e.getPlayer()); }
     @EventHandler public void click(InventoryClickEvent e) { block(e, e.getWhoClicked()); }
