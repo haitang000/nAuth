@@ -17,8 +17,11 @@ const publicFiles = new Map([
 ].map(([path, file, type]) => [path, { type, data: readFileSync(new URL('./public/' + file, import.meta.url)) }]));
 const expired = () => new Problem('链接已失效，请回到游戏重新获取链接。', 410);
 const nonce = () => randomBytes(32).toString('base64url');
-const browserErrors = new Set(['CLICK_REQUIRED', 'CLIENT_ERROR', 'REQUEST_TIMEOUT', 'CHALLENGE_EXPIRED',
-  'TOKEN_EXPIRED', 'NETWORK_ERROR']);
+const browserErrors = new Map([
+  ['CLICK_REQUIRED', '未检测到完整的点击或按键操作。'], ['CLIENT_ERROR', '浏览器端验证码组件出错。'],
+  ['REQUEST_TIMEOUT', '浏览器等待验证响应超时。'], ['CHALLENGE_EXPIRED', '图片挑战已过期。'],
+  ['TOKEN_EXPIRED', '人机验证令牌已过期。'], ['NETWORK_ERROR', '浏览器连接验证服务失败。']
+]);
 const tracedPath = /^\/(?:api\/(?:session|intent|login|change-password|password|proxy-password|client-error)|captcha\/v1\/(?:pow|verify|challenge|cancel|compat|intent|reputation|siteverify))$/;
 
 export function createApp({
@@ -40,7 +43,7 @@ export function createApp({
 
   // Only return IDs actually written to the diagnostic stream. Bound public error logging independently of login limits.
   let budget = 120, lastRefill = performance.now();
-  function trace(req, res, status, reason) {
+  function trace(req, res, status, reason, explanation) {
     const path = req.url.split('?', 1)[0];
     if (!tracedPath.test(path)) return;
     const now = performance.now();
@@ -49,7 +52,14 @@ export function createApp({
     if (budget < 1) return;
     budget--;
     const rayId = randomBytes(8).toString('hex');
-    logError('[nAuth] RayID=' + rayId + ' path=' + path + ' status=' + status + ' reason=' + reason);
+    let warning = '';
+    try {
+      accounts.recordRay(rayId, path, status, explanation ? explanation + ' (' + reason + ')' : reason);
+    } catch {
+      // A database fault must not prevent the original error response or its console diagnostic.
+      warning = ' [RayID 未保存到数据库]';
+    }
+    logError('[nAuth] RayID=' + rayId + ' path=' + path + ' status=' + status + ' reason=' + reason + warning);
     res.setHeader('X-Ray-ID', rayId);
     return rayId;
   }
@@ -92,7 +102,17 @@ export function createApp({
   function fromGame(line) {
     const fields = line.split(' ');
     const [op, id] = fields;
-    if (op === 'RESET') {
+    if (op === 'RAY') {
+      const rayId = fields[2];
+      if (fields.length !== 3 || !/^[\w-]{43}$/.test(id) || !/^[a-f0-9]{16}$/.test(rayId)) return;
+      try {
+        const row = accounts.findRay(rayId);
+        if (!row) return send('RAY_ERROR ' + id + ' NOT_FOUND');
+        send(['RAY_OK', id, row.created_at, row.path, row.status, Buffer.from(row.reason).toString('base64url')].join(' '));
+      } catch {
+        send('RAY_ERROR ' + id + ' FAILED');
+      }
+    } else if (op === 'RESET') {
       const encodedTarget = fields[2];
       if (fields.length !== 3 || !/^[\w-]{43}$/.test(id) || !/^[\w-]{1,180}$/.test(encodedTarget)) return;
       try {
@@ -160,6 +180,7 @@ export function createApp({
     for (const s of sessions.values()) if (s.expires <= Date.now()) close(s.id);
     for (const grant of proxyGrants.values()) if (grant.expires <= Date.now()) revokeProxy(grant.uuid);
     for (const [key, value] of limits) if (value.until <= Date.now()) limits.delete(key);
+    try { accounts.pruneRays(); } catch { /* Retry on the next sweep. Lookups also enforce expiry. */ }
   }, 15000).unref();
 
   // No player needs to remain connected to the login backend to carry plugin messages.
@@ -253,7 +274,7 @@ export function createApp({
       throw new Problem('请求来源无效。', 403);
     if (req.url.startsWith('/captcha/')) {
       // Version the script, its shadow DOM stylesheet and its worker together. Keep old asset URLs valid.
-      req.url = req.url.replace(/^\/captcha\/assets\/(?:1e2827f|f1f69ae1|34564e32)\//, '/captcha/assets/');
+      req.url = req.url.replace(/^\/captcha\/assets\/(?:1e2827f|f1f69ae1|34564e32|64c06831)\//, '/captcha/assets/');
       if (!req.url.startsWith('/captcha/assets/') || req.method === 'POST')
         throttle('captcha:' + clientIp(req), 120);
       if (await captchaHttp(req, res)) return;
@@ -271,7 +292,7 @@ export function createApp({
     if (req.url === '/api/client-error') {
       throttle('diagnostic:' + s.uuid, 8);
       if (!browserErrors.has(body.code)) throw new Problem('无效的客户端错误类型。');
-      return sendJson(res, 200, { rayId: trace(req, res, 200, body.code) });
+      return sendJson(res, 200, { rayId: trace(req, res, 200, body.code, browserErrors.get(body.code)) });
     }
     const name = (secure ? '__Host-' : '') + 'nauth_' + s.uuid;
     const cookies = req.headers.cookie?.split(';').map(v => v.trim()).filter(v => v.startsWith(name + '='));
@@ -343,7 +364,8 @@ export function createApp({
       const code = captchaError ? error.code : problem ? undefined : 'INTERNAL_ERROR';
       const reason = known ? code ?? error.message : 'INTERNAL_ERROR ' +
         (typeof error?.code === 'string' && /^ERR_[A-Z0-9_]{1,44}$/.test(error.code) ? error.code : 'Error');
-      const rayId = error instanceof PasswordProblem ? undefined : trace(req, res, status, reason);
+      const explanation = captchaError ? error.message : !known ? '验证服务内部异常。' : undefined;
+      const rayId = error instanceof PasswordProblem ? undefined : trace(req, res, status, reason, explanation);
       const retryAfter = captchaError ? Math.ceil(error.details.retryAfterMs / 1000) : problem && error.retryAfter;
       if (retryAfter) res.setHeader('Retry-After', String(retryAfter));
       sendJson(res, status, {

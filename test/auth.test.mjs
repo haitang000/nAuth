@@ -89,6 +89,12 @@ test('RayID 关联登录、验证码和浏览器报错，忽略外部编号、�
     assert.equal(logs.length, ids.size);
     assert.ok(logs.at(-1).includes('RayID=' + id + ' path=' + path.split('?')[0] + ' status=' + status));
     assert.match(logs.at(-1), reason);
+    const saved = accounts.findRay(id);
+    assert.equal(saved.path, path.split('?')[0]);
+    assert.equal(saved.status, status);
+    assert.match(saved.reason, reason);
+    assert.doesNotMatch(JSON.stringify(saved), /private-|deadbeef|[\r\n]/);
+    assert.ok(!JSON.stringify(saved).includes(ticket));
     return result.body;
   }
   await expectTrace('/api/session', { ticket: newTicket() }, 410, /链接已失效/);
@@ -103,6 +109,57 @@ test('RayID 关联登录、验证码和浏览器报错，忽略外部编号、�
   assert.doesNotMatch(logs.join(''), /private-|deadbeef|[\r\n]/);
   assert.ok(!logs.join('').includes(ticket));
   assert.deepEqual(messages, []);
+});
+
+test('RayID 只能通过游戏进程查询，重启后保留，过期和不存在的编号返回未找到', async t => {
+  const { accounts, path, post, fromGame, messages } = await setup(t, captchaOptions());
+  const { body: { rayId } } = await post('/captcha/v1/pow', { action: 'bind' });
+  const requestId = newTicket();
+  const query = 'RAY ' + requestId + ' ' + rayId;
+  assert.equal((await post('/api/rayid', { rayId })).status, 404);
+  fromGame('RAY bad ' + rayId);
+  fromGame(query + ' extra');
+  fromGame('RAY ' + requestId + ' invalid');
+  assert.deepEqual(messages, []);
+  fromGame(query);
+  const [op, id, time, route, status, reason] = messages.shift().split(' ');
+  assert.equal(op, 'RAY_OK');
+  assert.equal(id, requestId);
+  assert.equal(route, '/captcha/v1/pow');
+  assert.equal(status, '403');
+  assert.match(Buffer.from(reason, 'base64url').toString(), /业务后端.*INTENT_REQUIRED/);
+  const reopened = new Accounts(path);
+  try {
+    assert.equal(reopened.findRay(rayId).created_at, Number(time));
+    reopened.db.prepare('UPDATE ray_errors SET created_at=? WHERE ray_id=?').run(Date.now() - 7 * 86400000, rayId);
+  } finally { reopened.close(); }
+  fromGame(query);
+  assert.equal(messages.shift(), 'RAY_ERROR ' + requestId + ' NOT_FOUND');
+  accounts.pruneRays();
+  assert.equal(accounts.db.prepare('SELECT count(*) AS n FROM ray_errors').get().n, 0);
+  fromGame(query);
+  assert.equal(messages.shift(), 'RAY_ERROR ' + requestId + ' NOT_FOUND');
+  accounts.findRay = () => { throw new Error('private-exception'); };
+  fromGame(query);
+  assert.equal(messages.shift(), 'RAY_ERROR ' + requestId + ' FAILED');
+});
+
+test('RayID 仅保留最近一万条，保存失败仍返回原有错误并记录日志', async t => {
+  const { accounts, post, logs } = await setup(t);
+  accounts.db.exec('BEGIN');
+  try {
+    for (let i = 0; i <= 10000; i++)
+      accounts.recordRay(i.toString(16).padStart(16, '0'), '/api/session', 410, '链接已失效');
+  } finally { accounts.db.exec('COMMIT'); }
+  assert.equal(accounts.db.prepare('SELECT count(*) AS n FROM ray_errors').get().n, 10000);
+  assert.equal(accounts.findRay('0000000000000000'), undefined);
+  assert.equal(accounts.findRay('0000000000002710').status, 410);
+  accounts.recordRay = () => { throw new Error('private-exception'); };
+  const result = await post('/api/session', { ticket: newTicket() });
+  assert.equal(result.status, 410);
+  assert.ok(logs[0].includes(result.body.rayId));
+  assert.match(logs[0], /未保存到数据库/);
+  assert.doesNotMatch(logs[0], /private-exception/);
 });
 
 test('暂停注册时仅允许已有账号登录或找回密码', async t => {
@@ -242,6 +299,7 @@ test('输错密码和冷却不分配 RayID，跨链接、改密和重启共享�
   assert.equal(again.status, 429);
   assert.ok(again.body.retryAfter > 15 && again.body.retryAfter <= 30);
   assert.equal(logs.length, count);
+  assert.equal(accounts.db.prepare('SELECT count(*) AS n FROM ray_errors').get().n, count);
   accounts.resetPassword(uuid);
   assert.equal(accounts.passwordRetryAfter(uuid), 0);
   assert.equal(accounts.trusted(uuid, device), false);
@@ -546,7 +604,7 @@ test('登录表单使用提交按钮，组件脚本、样式和 Worker 均可从
   assert.ok((await post('/favicon.ico')).body.startsWith('\x00\x00\x01\x00\x02\x00'));
   assert.equal((await post('/apple-touch-icon.png')).body.slice(1, 4), 'PNG');
   for (const path of ['/style.css', '/app.js', '/valley.svg', '/captcha/assets/captcha.js?v=417ea44',
-    '/captcha/assets/1e2827f/captcha.js', '/captcha/assets/f1f69ae1/captcha.js',
+    '/captcha/assets/1e2827f/captcha.js', '/captcha/assets/f1f69ae1/captcha.js', '/captcha/assets/34564e32/captcha.js',
     folder + 'captcha.js', folder + 'captcha.css', folder + 'pow-worker.js']) {
     assert.equal((await post(path)).status, 200);
   }

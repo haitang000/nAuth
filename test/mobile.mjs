@@ -12,6 +12,10 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' 移动端单击�
   });
   page.setDefaultTimeout(8000);
   const submissions = [];
+  const requests = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') requests.push(new URL(request.url()).pathname);
+  });
   const id = 'abcdef0123456789', localId = '1111222233334444';
   await page.route('**/*', route => {
     const path = new URL(route.request().url()).pathname;
@@ -39,6 +43,9 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' 移动端单击�
   await page.locator('#confirm').fill('mobile-test-only');
   const submit = page.locator('#submit');
   assert.ok(await page.locator('#trace').isHidden());
+  await submit.focus();
+  assert.deepEqual(requests, ['/api/session']);
+  await page.locator('#confirm').focus();
   // Playwright tap() has no hold duration. Keep the two events in separate WebKit timer ticks.
   await submit.evaluate(button => button.addEventListener('touchstart', () => {
     const start = performance.now();
@@ -63,6 +70,7 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' 移动端单击�
     }
   };
   await check(() => submit.tap(), 'touch');
+  assert.deepEqual(requests, ['/api/session', '/api/intent', '/captcha/v1/pow', '/captcha/v1/verify']);
   await check(() => submit.evaluate(button => button.click()), null);
   await check(() => submit.press('Enter'), 'keyboard');
   await page.evaluate(() => {

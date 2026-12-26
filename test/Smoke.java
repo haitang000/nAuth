@@ -122,6 +122,60 @@ public class Smoke {
         if (p.isOnline() || !java.util.Arrays.equals(before, inventory.getContents()))
             throw new AssertionError("inventory not restored on timeout");
     }
+    static String drainMessages(org.mockbukkit.mockbukkit.command.MessageTarget sender) {
+        var text = new StringBuilder();
+        for (String line; (line = sender.nextMessage()) != null;) text.append(line).append('\n');
+        return text.toString();
+    }
+
+    static void awaitQueries(MapServer server, Map<?,?> queries) throws Exception {
+        for (int i=0; i<100 && !queries.isEmpty(); i++) {
+            Thread.sleep(10);
+            server.getScheduler().performTicks(2);
+        }
+        if (!queries.isEmpty()) throw new AssertionError("RayID query timed out");
+    }
+
+    static void lookupRay(MapServer server, NAuth plugin, PlayerMock player, PlayerMock pending, String ray) throws Exception {
+        var command = plugin.getCommand("nauth");
+        var queries = (Map<?,?>)field(plugin, "rayQueries");
+        var console = server.getConsoleSender();
+        String[] args = {"RayID", ray.toUpperCase(java.util.Locale.ROOT)};
+        drainMessages(console);
+        command.execute(console, "nauth", new String[]{"rayid", "not-a-ray"});
+        String usage = drainMessages(console);
+        if (!queries.isEmpty() || !usage.contains("16 位")) throw new AssertionError("invalid RayID response: " + usage);
+        pending.setOp(true);
+        command.execute(pending, "nauth", args);
+        pending.setOp(false);
+        command.execute(player, "nauth", args);
+        if (!queries.isEmpty() || command.tabComplete(player, "nauth", new String[]{"ra"}).contains("rayid"))
+            throw new AssertionError("RayID exposed to ordinary player or unverified OP");
+        var permission = player.addAttachment(plugin, "nauth.rayid", true);
+        if (!command.tabComplete(player, "nauth", new String[]{"ra"}).contains("rayid")
+                || !command.tabComplete(player, "nauth", new String[]{"rayid", ""}).isEmpty())
+            throw new AssertionError("RayID completion did not respect permissions");
+        drainMessages(player);
+        command.execute(player, "nauth", args);
+        if (queries.size()!=1) throw new AssertionError("delegated RayID permission ignored");
+        player.removeAttachment(permission);
+        awaitQueries(server, queries);
+        if (drainMessages(player).contains(ray)) throw new AssertionError("RayID delivered after permission revoked");
+        player.setOp(true);
+        command.execute(player, "nauth", args);
+        command.execute(console, "nauth", args);
+        if (queries.size()!=2) throw new AssertionError("OP or console denied RayID lookup");
+        awaitQueries(server, queries);
+        for (String answer : new String[]{drainMessages(console), drainMessages(player)}) {
+            if (!answer.contains(ray) || !answer.contains("/api/session") || !answer.contains("HTTP 410")
+                    || !answer.contains("链接已失效")) throw new AssertionError("incomplete RayID result: " + answer);
+        }
+        command.execute(console, "nauth", new String[]{"rayid", "0000000000000000"});
+        awaitQueries(server, queries);
+        if (!drainMessages(console).contains("未找到")) throw new AssertionError("missing RayID not reported");
+        player.setOp(false);
+    }
+
     static void adminReset(MapServer server, NAuth plugin, PlayerMock admin, PlayerMock target) throws Exception {
         var resets = (Map<?,?>)field(plugin, "resets");
         var command = plugin.getCommand("nauth");
@@ -288,13 +342,14 @@ public class Smoke {
                 public void close() {}
             };
             plugin.getLogger().addHandler(handler);
+            String ray;
             try {
                 var expired = http.send(request, HttpResponse.BodyHandlers.ofString());
                 if (expired.statusCode()!=410) throw new AssertionError("stale link");
-                String id = expired.headers().firstValue("X-Ray-ID").orElseThrow();
+                ray = expired.headers().firstValue("X-Ray-ID").orElseThrow();
                 String logged = diagnostics.poll(3, java.util.concurrent.TimeUnit.SECONDS);
-                if (!id.matches("[a-f0-9]{16}") || !expired.body().contains(id) || logged == null
-                        || !logged.contains("RayID=" + id + " path=/api/session status=410") || logged.contains(token.toString()))
+                if (!ray.matches("[a-f0-9]{16}") || !expired.body().contains(ray) || logged == null
+                        || !logged.contains("RayID=" + ray + " path=/api/session status=410") || logged.contains(token.toString()))
                     throw new AssertionError("RayID missing from Bukkit log or unsafe session data");
             } finally {
                 plugin.getLogger().removeHandler(handler);
@@ -376,6 +431,7 @@ public class Smoke {
             if (!changes.isEmpty()) throw new AssertionError("change not completed");
             crowdedInventory(server, plugin, true);
             crowdedInventory(server, plugin, false);
+            lookupRay(server, plugin, p, peer, ray);
             if (!proxy) adminReset(server, plugin, p, peer);
             p.setOp(true);
             plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"setspawn"});

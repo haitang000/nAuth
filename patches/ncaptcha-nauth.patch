@@ -1,5 +1,5 @@
 diff --git a/src/client/index.js b/src/client/index.js
-index 6f76df2..8de3504 100644
+index 79ca7fd..080b1f0 100644
 --- a/src/client/index.js
 +++ b/src/client/index.js
 @@ -88,7 +88,7 @@ export function render(container, options = {}) {
@@ -11,7 +11,7 @@ index 6f76df2..8de3504 100644
          }
          return { ...data, roundTripMs: performance.now() - started };
        })();
-@@ -177,6 +177,11 @@ export function render(container, options = {}) {
+@@ -178,6 +178,11 @@ export function render(container, options = {}) {
        const from = loading && motion() ? dlg.getBoundingClientRect() : null;
        const view = createChallengeView(dlg, sliding);
        const { stage, range, eyebrow, errEl, refresh, viewport } = view;
@@ -23,7 +23,7 @@ index 6f76df2..8de3504 100644
        if (!dlg.open) root.append(dlg);
        const showProgress = () => {
          eyebrow.textContent = Number.isInteger(challenge.round) && Number.isInteger(challenge.rounds) && challenge.rounds > 1
-@@ -223,7 +228,7 @@ export function render(container, options = {}) {
+@@ -224,7 +229,7 @@ export function render(container, options = {}) {
          // 焦点留在弹窗内，加载期间仍可用 Escape 取消。
          if (root.activeElement === range || root.activeElement === refresh) dlg.querySelector('h3').focus({ preventScroll: true });
          if (refresh) refresh.disabled = true;
@@ -32,7 +32,7 @@ index 6f76df2..8de3504 100644
          dlg.classList.remove('has-error'); dlg.setAttribute('aria-busy', 'true'); stage.setAttribute('aria-disabled', 'true');
        }
        async function nextRound() {
-@@ -317,6 +322,11 @@ export function render(container, options = {}) {
+@@ -318,6 +323,11 @@ export function render(container, options = {}) {
            dlg.removeAttribute('aria-busy'); eyebrow.textContent = failure ? '验证失败' : '验证通过';
            if (failure) {
              errEl.textContent = sliding && failure.code === 'CHALLENGE_EXHAUSTED' ? '未通过，请再试一次' : failure.message;
@@ -44,7 +44,7 @@ index 6f76df2..8de3504 100644
              dlg.classList.add('has-error');
              void shakeDialog(dlg);
            }
-@@ -422,7 +432,11 @@ export function render(container, options = {}) {
+@@ -423,7 +433,11 @@ export function render(container, options = {}) {
          if (signal.aborted) throw abortError();
          const { readyAt } = prepared;
          click = prepared.click;

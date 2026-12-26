@@ -5,9 +5,12 @@ api-version: '1.14'
 description: 网页账号绑定与本地 nCaptcha 验证
 commands:
   nauth:
-    description: 查看登录链接、修改或重置密码、重试跨服连接、撤销免密登录或设置验证点
-    usage: /nauth [changepassword|forget|retry|setspawn|resetpassword <玩家名或 UUID>]
+    description: 查看登录链接、修改或重置密码、重试跨服连接、撤销免密登录、设置验证点或查询 RayID
+    usage: /nauth [changepassword|forget|retry|setspawn|resetpassword <玩家名或 UUID>|rayid <RayID>]
 permissions:
+  nauth.rayid:
+    description: 按 RayID 查询网页验证错误
+    default: op
   nauth.resetpassword:
     description: 为指定玩家签发一次性密码重置码
     default: op

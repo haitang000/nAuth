@@ -3,6 +3,8 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const derive = promisify(scrypt);
+const rayLifetime = 7 * 86400000;
+const rayLimit = 10000;
 const digest = value => createHash('sha256').update(value).digest('hex');
 const key = (password, salt) => derive(password, salt, 64, {
   N: 65536, r: 8, p: 2, maxmem: 96 * 1024 * 1024
@@ -40,6 +42,11 @@ export class Accounts {
         uuid TEXT PRIMARY KEY REFERENCES accounts(uuid) ON DELETE CASCADE,
         failures INTEGER NOT NULL, failed_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS ray_errors (
+        ray_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL,
+        path TEXT NOT NULL, status INTEGER NOT NULL, reason TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ray_created ON ray_errors(created_at);
     `;
     // Rebuild both tables together so dropping the old parent cannot cascade to the new devices.
     this.db.exec('BEGIN IMMEDIATE');
@@ -50,6 +57,7 @@ export class Accounts {
         ALTER TABLE devices RENAME TO old_devices;
       `);
       this.db.exec(schema);
+      this.pruneRays();
       if (legacy) this.db.exec(`
         INSERT INTO accounts SELECT uuid, player, salt, password_hash, created_at, last_login FROM old_accounts;
         INSERT INTO devices SELECT digest, uuid, expires FROM old_devices;
@@ -67,6 +75,24 @@ export class Accounts {
       throw error;
     }
     this.active = 0;
+  }
+
+  // Store only the diagnostics shown to staff. Never associate a RayID with account or session data.
+  recordRay(rayId, path, status, reason) {
+    const { lastInsertRowid } = this.db.prepare(
+      'INSERT INTO ray_errors(ray_id, created_at, path, status, reason) VALUES (?, ?, ?, ?, ?)'
+    ).run(rayId, Date.now(), path, status, reason);
+    if (lastInsertRowid > rayLimit)
+      this.db.prepare('DELETE FROM ray_errors WHERE rowid <= ?').run(lastInsertRowid - rayLimit);
+  }
+
+  pruneRays() {
+    this.db.prepare('DELETE FROM ray_errors WHERE created_at <= ?').run(Date.now() - rayLifetime);
+  }
+
+  findRay(rayId) {
+    return this.db.prepare('SELECT created_at, path, status, reason FROM ray_errors WHERE ray_id = ? AND created_at > ?')
+      .get(rayId, Date.now() - rayLifetime);
   }
 
   lookup({ uuid, player }) {

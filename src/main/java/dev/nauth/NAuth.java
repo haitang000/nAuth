@@ -24,7 +24,8 @@ public class NAuth extends JavaPlugin implements Listener {
     private final Set<Player> proxyNotified = Collections.newSetFromMap(new IdentityHashMap<Player, Boolean>());
     private final Map<UUID, Session> pending = new HashMap<>();
     private final Map<UUID, PasswordChange> changes = new HashMap<>();
-    private final Map<String, ResetRequest> resets = new HashMap<>();
+    private final Map<String, AdminRequest> resets = new HashMap<>();
+    private final Map<String, AdminRequest> rayQueries = new HashMap<>();
     private WebProcess web;
     private WaitingArea area;
     private LoginMaps maps;
@@ -34,10 +35,14 @@ public class NAuth extends JavaPlugin implements Listener {
     private int timeout;
     private boolean ready;
 
-    private static final class ResetRequest {
+    private static final class AdminRequest {
         final CommandSender sender;
+        final String target;
         final long deadline = System.currentTimeMillis() + 10000;
-        ResetRequest(CommandSender sender) { this.sender = sender; }
+        AdminRequest(CommandSender sender, String target) {
+            this.sender = sender;
+            this.target = target;
+        }
     }
 
     private static final class PasswordChange {
@@ -113,6 +118,7 @@ public class NAuth extends JavaPlugin implements Listener {
         pending.clear();
         changes.clear();
         resets.clear();
+        rayQueries.clear();
         verified.clear();
         proxyNotified.clear();
     }
@@ -259,12 +265,58 @@ public class NAuth extends JavaPlugin implements Listener {
         link(player, origin + "/#" + change.token, "【点击修改密码】");
     }
 
-    private boolean canReset(CommandSender sender) {
+    private boolean canAdmin(CommandSender sender, String permission) {
         if (sender instanceof ConsoleCommandSender) return true;
         if (!(sender instanceof Player)) return false;
         Player admin = (Player) sender;
         return admin.isOnline() && !locked(admin) && getServer().getPlayer(admin.getUniqueId()) == admin
-                && admin.hasPermission("nauth.resetpassword");
+                && admin.hasPermission(permission);
+    }
+
+    private boolean canReset(CommandSender sender) {
+        return canAdmin(sender, "nauth.resetpassword");
+    }
+
+    private void queryRay(CommandSender sender, String[] args) {
+        if (!canAdmin(sender, "nauth.rayid")) {
+            sender.sendMessage("§c[nAuth] 需要登录并拥有 nauth.rayid 权限。");
+            return;
+        }
+        if (args.length != 2 || !args[1].matches("[0-9a-fA-F]{16}")) {
+            sender.sendMessage("§e用法 /nauth rayid <RayID>，请输入 16 位十六进制编号。");
+            return;
+        }
+        if (!ready || !web.alive()) {
+            sender.sendMessage("§c[nAuth] 验证服务暂不可用。");
+            return;
+        }
+        if (rayQueries.size() >= 64) {
+            sender.sendMessage("§e[nAuth] 查询繁忙，请稍后重试。");
+            return;
+        }
+        String id = nonce();
+        String rayId = args[1].toLowerCase(Locale.ROOT);
+        rayQueries.put(id, new AdminRequest(sender, rayId));
+        web.send("RAY " + id + " " + rayId);
+    }
+
+    private void rayResult(String[] msg) {
+        AdminRequest request = rayQueries.remove(msg[1]);
+        if (request == null || !canAdmin(request.sender, "nauth.rayid")) return;
+        CommandSender sender = request.sender;
+        if (request.deadline <= System.currentTimeMillis()) {
+            sender.sendMessage("§c[nAuth] RayID 查询超时，请重试。");
+        } else if (msg[0].equals("RAY_ERROR")) {
+            sender.sendMessage(msg[2].equals("NOT_FOUND")
+                    ? "§e[nAuth] 未找到 RayID " + request.target + "，请核对编号、登录服和记录保留期限。"
+                    : "§c[nAuth] 无法查询 RayID，请检查数据库。");
+        } else {
+            String time = String.format(Locale.ROOT, "%1$tF %1$tT %1$tZ", Long.parseLong(msg[2]));
+            String reason = new String(Base64.getUrlDecoder().decode(msg[5]), StandardCharsets.UTF_8);
+            sender.sendMessage("§a[nAuth] RayID " + request.target + " §7" + time);
+            sender.sendMessage("§7" + msg[3] + " · HTTP " + msg[4]);
+            sender.sendMessage("§e原因 §f" + reason);
+        }
     }
 
     private void resetPassword(CommandSender sender, String[] args) {
@@ -286,13 +338,13 @@ public class NAuth extends JavaPlugin implements Listener {
             return;
         }
         String id = nonce();
-        resets.put(id, new ResetRequest(sender));
+        resets.put(id, new AdminRequest(sender, args[1]));
         String target = Base64.getUrlEncoder().withoutPadding().encodeToString(args[1].getBytes(StandardCharsets.UTF_8));
         web.send("RESET " + id + " " + target);
     }
 
     private void resetResult(String[] msg) {
-        ResetRequest request = resets.remove(msg[1]);
+        AdminRequest request = resets.remove(msg[1]);
         if (msg[0].equals("RESET_ERROR")) {
             if (request != null && canReset(request.sender)) request.sender.sendMessage(msg[2].equals("NOT_FOUND")
                     ? "§c[nAuth] 未找到该玩家的账号，请核对注册名或 UUID。" : "§c[nAuth] 重置失败，请检查数据库。");
@@ -349,6 +401,7 @@ public class NAuth extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST) public void quit(PlayerQuitEvent e) {
         Player p = e.getPlayer();
+        rayQueries.values().removeIf(request -> request.sender == p);
         proxyNotified.remove(p);
         UUID uuid = p.getUniqueId();
         if (verified.get(uuid) == p) {
@@ -395,9 +448,12 @@ public class NAuth extends JavaPlugin implements Listener {
             web.close();
             web = null;
             changes.clear();
-            for (ResetRequest request : resets.values())
+            for (AdminRequest request : resets.values())
                 if (canReset(request.sender)) request.sender.sendMessage("§c[nAuth] 重置结果未知，请在服务恢复后重新签发。");
             resets.clear();
+            for (AdminRequest request : rayQueries.values())
+                if (canAdmin(request.sender, "nauth.rayid")) request.sender.sendMessage("§c[nAuth] 验证服务暂不可用。");
+            rayQueries.clear();
             getLogger().severe("验证进程退出，暂停新玩家登录。请检查日志和配置并重启。");
             for (Session s : new ArrayList<>(pending.values())) reject(s, "验证服务暂不可用");
             pending.clear();
@@ -411,6 +467,10 @@ public class NAuth extends JavaPlugin implements Listener {
                 continue;
             }
             String[] msg = line.split(" ");
+            if ((msg.length == 6 && msg[0].equals("RAY_OK")) || (msg.length == 3 && msg[0].equals("RAY_ERROR"))) {
+                rayResult(msg);
+                continue;
+            }
             if ((msg.length == 5 && msg[0].equals("RESET_OK")) || (msg.length == 3 && msg[0].equals("RESET_ERROR"))) {
                 resetResult(msg);
                 continue;
@@ -462,6 +522,11 @@ public class NAuth extends JavaPlugin implements Listener {
         long now = System.currentTimeMillis();
         boolean checkPoint = ++maintenance % 5 == 0;
         if (checkPoint) changes.values().removeIf(change -> change.expires <= now);
+        if (checkPoint) rayQueries.values().removeIf(request -> {
+            if (request.deadline > now) return false;
+            if (canAdmin(request.sender, "nauth.rayid")) request.sender.sendMessage("§c[nAuth] RayID 查询超时，请重试。");
+            return true;
+        });
         if (checkPoint) resets.values().removeIf(request -> {
             if (request.deadline > now) return false;
             if (canReset(request.sender)) request.sender.sendMessage("§c[nAuth] 重置请求超时，请重新签发。");
@@ -484,7 +549,27 @@ public class NAuth extends JavaPlugin implements Listener {
         }
     }
 
+    @Override public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length == 2 && "resetpassword".equalsIgnoreCase(args[0]) && canReset(sender))
+            return null; // Allow Bukkit to suggest online players only for authorized resets.
+        if (args.length != 1) return Collections.emptyList();
+        List<String> options = new ArrayList<>();
+        if (sender instanceof Player && !locked((Player) sender)) {
+            Collections.addAll(options, "changepassword", "forget", "retry");
+            if (sender.hasPermission("nauth.setspawn")) options.add("setspawn");
+        }
+        if (canAdmin(sender, "nauth.rayid")) options.add("rayid");
+        if (canReset(sender)) options.add("resetpassword");
+        String prefix = args[0].toLowerCase(Locale.ROOT);
+        options.removeIf(option -> !option.startsWith(prefix));
+        return options;
+    }
+
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length > 0 && "rayid".equalsIgnoreCase(args[0])) {
+            queryRay(sender, args);
+            return true;
+        }
         if (args.length > 0 && "resetpassword".equalsIgnoreCase(args[0])) {
             resetPassword(sender, args);
             return true;

@@ -1,6 +1,6 @@
 import java.security.MessageDigest
 plugins { id 'java' }
-version = '1.7.2'
+version = '1.7.3'
 sourceSets.main.java.srcDir 'shared/src/main/java'
 evaluationDependsOn(':velocity')
 
@@ -90,6 +90,8 @@ dependencies {
 }
 tasks.register('smoke', JavaExec) {
     dependsOn jar
+    // The source launcher compiles Smoke.java separately from the JavaCompile tasks.
+    defaultCharacterEncoding = 'UTF-8'
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     classpath = configurations.mock + files(tasks.jar)
     mainClass = 'test/Smoke.java'
