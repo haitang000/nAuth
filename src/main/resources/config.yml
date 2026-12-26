@@ -14,7 +14,10 @@ remember-days: 30
 # 开启 IP 匹配时，请使用与游戏相同的网络扫码。聊天链接始终可用。
 qr-map:
   enabled: true
-# 相对 plugins/nAuth 或使用绝对路径。留空使用 nCaptcha 自带题图。
+# click 单击立即验证（默认），strict 一轮图片回正。修改后重启登录服。
+# 兼容旧名称 normal 和 image，均使用图片回正。
+captcha-mode: 'click'
+# 仅图片模式读取题库。相对 plugins/nAuth 或使用绝对路径。留空使用 nCaptcha 自带题图。
 private-puzzles: ''
 # 留空时在主世界出生点附近寻找安全位置。管理员可站在石头上使用 /nauth setspawn。
 # 自定义时填写已加载的世界名和玩家脚所在的方块坐标，Y 为地面方块上方一格。

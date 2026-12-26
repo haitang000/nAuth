@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
-import { CaptchaError } from './ncaptcha/src/index.js';
+import { CaptchaError, createCaptcha } from './ncaptcha/src/index.js';
+import { captchaOptions } from './captcha-options.mjs';
 import { normalizeIp } from './ncaptcha/src/ip.js';
 import { createHttpHandler, getClientIp, readJson, sendJson } from './ncaptcha/src/http.js';
 import { Problem } from './accounts.mjs';
@@ -16,12 +17,13 @@ const publicFiles = new Map([
 const expired = () => new Problem('链接已失效，请回到游戏重新获取链接。', 410);
 const nonce = () => randomBytes(32).toString('base64url');
 
-export function createApp({ accounts, captcha, origin, proxies = [], matchIp = true, days = 30, send }) {
+export function createApp({ accounts, captchaConfig = captchaOptions(), origin, proxies = [], matchIp = true, days = 30, send }) {
   const url = new URL(origin);
   const secure = url.protocol === 'https:';
   if (url.origin !== origin || (!secure && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))))
     throw new Error('public-url 需要独立的 HTTPS 来源，HTTP 只允许本机调试');
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('remember-days 应在 1 到 365 之间');
+  const captcha = createCaptcha(captchaConfig);
   const captchaHttp = createHttpHandler(captcha, { allowedOrigins: [origin], trustedProxies: proxies });
   const sessions = new Map();
   const changes = new Map();
@@ -228,7 +230,7 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
     if (s.changing && !account) throw new Problem('账号不存在，请联系服主。', 409);
     if (req.url === '/api/session') {
       const trusted = action === 'login' && accounts.trusted(s.uuid, cookie);
-      return sendJson(res, 200, { player: s.player, action, remaining: s.expires - Date.now(),
+      return sendJson(res, 200, { player: s.player, action, captchaMode: captchaConfig.mode, remaining: s.expires - Date.now(),
         remembered: Boolean(trusted), days });
     }
     if (req.url !== '/api/intent' && Boolean(s.changing) !== (req.url === '/api/change-password'))
@@ -277,5 +279,5 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
     });
   });
   server.on('close', () => clearInterval(sweep));
-  return { server, fromGame };
+  return { server, fromGame, captcha };
 }

@@ -175,6 +175,7 @@ public class Smoke {
                 settings.set("transfer.enabled", true);
                 settings.set("transfer.target", "hub-2");
                 settings.set("transfer.delay-ticks", 8);
+                settings.set("captcha-mode", "strict");
                 plugin = MockBukkit.loadWithConfig(NAuth.class, settings);
             } else {
                 plugin = MockBukkit.load(NAuth.class);
@@ -252,6 +253,8 @@ public class Smoke {
             var reply=http.send(request,HttpResponse.BodyHandlers.ofString());
             System.out.println(reply.statusCode()+" "+reply.body());
             if(!reply.body().contains("WebTester")) throw new AssertionError("missing session");
+            String mode = proxy ? "strict" : "click";
+            if (!reply.body().contains("\"captchaMode\":\"" + mode + "\"")) throw new AssertionError("wrong captcha mode");
             p.disconnect();
             if (!sword.equals(p.getInventory().getItemInMainHand()) || !shield.equals(p.getInventory().getItemInOffHand()))
                 throw new AssertionError("hands not restored on quit");

@@ -58,7 +58,7 @@ export function assessRequestContext(hints = null, { requestHeaders, frequency, 
   }
   if (headers) {
     const ua = headers['user-agent'] ?? '', language = headers['accept-language'] ?? '';
-    const automatedAgent = /headlesschrome|phantomjs|curl\/|wget\/|python-requests|python-httpx|node-fetch|go-http-client|playwright|puppeteer|selenium/i.test(ua);
+    const automatedAgent = /headlesschrome|phantomjs|curl\/|wget\/|python-requests|python-httpx|node-fetch|go-http-client|playwright|puppeteer|selenium|^(?:node|undici|axios|postmanruntime|python-urllib)(?:$|\/)/i.test(ua);
     const mode = headers['sec-fetch-mode'], dest = headers['sec-fetch-dest'], site = headers['sec-fetch-site'];
     const fetchMetadataConsistent = (mode === undefined || ['cors', 'same-origin', 'no-cors'].includes(mode)) &&
       (dest === undefined || dest === 'empty') && (site === undefined || ['same-origin', 'same-site', 'cross-site', 'none'].includes(site));

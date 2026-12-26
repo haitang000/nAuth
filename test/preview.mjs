@@ -5,7 +5,6 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Accounts } from '../web/accounts.mjs';
 import { createApp } from '../web/app.mjs';
-import { createCaptcha } from '../web/ncaptcha/src/index.js';
 import { captchaOptions } from '../web/captcha-options.mjs';
 
 const host = '127.0.0.1';
@@ -17,10 +16,9 @@ const name = Buffer.from('NAuthTester').toString('base64url');
 const dir = new URL(port === 8791 ? '../.local/preview/' : `../.local/preview-${port}/`, import.meta.url);
 mkdirSync(dir, { recursive: true });
 const accounts = new Accounts(fileURLToPath(new URL('preview.sqlite', dir)));
-const captcha = createCaptcha(captchaOptions);
 let current;
 const { server, fromGame } = createApp({
-  origin, captcha, accounts,
+  origin, captchaConfig: captchaOptions(process.env.NAUTH_CAPTCHA_MODE), accounts,
   send(line) {
     const [op, player, id] = line.split(' ');
     if (player !== uuid || id !== current) return;

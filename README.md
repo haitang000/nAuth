@@ -7,15 +7,26 @@ Bukkit 系列网页登录插件，支持单服和代理网络的独立登录服�
 ## 安装与本机试用
 
 1. 在 Minecraft 服务端所在机器安装 **Node.js 24**，确认启动 Minecraft 的系统用户可以运行 `node --version`。若使用面板或容器，请在同一容器内提供 Node.js 和启动子进程的权限。Java 版本按游戏服务端要求选择。
-2. 停服，把 `build/libs/nAuth-1.4.0.jar` 放到服务端 `plugins/`。先在测试服停用其他登录插件，避免重复拦截。启动一次，插件会生成 `plugins/nAuth/config.yml` 并启动本地 Node.js 子进程。无需 npm install、独立 nCaptcha 服务、SQLite 驱动或云端密钥。
-3. 看到控制台提示“验证网页已就绪”后，用同一台电脑上的 Minecraft 客户端连接 `127.0.0.1`，点击聊天栏的登录链接。确认页面上的玩家名，首次注册时设置并确认密码，以后只需输入密码。点击“下一步”会直接弹出图片验证。**默认 127.0.0.1 仅供同机测试。远程玩家需要下方的公网配置。**
-4. 已记住账号的浏览器打开链接后会直接弹出图片验证。完成一轮图片回正后，页面自动提交并显示像素加载动画，收到服务器放行确认后显示成功。若取消弹窗，可点击“我不是机器人”重试，或点击“使用密码登录”切回第一步。公共电脑请取消“记住我”。浏览器刷新后请在游戏中用 `/nauth` 重新打开链接。
+2. 停服，把 `build/libs/nAuth-1.5.0.jar` 放到服务端 `plugins/`。先在测试服停用其他登录插件，避免重复拦截。启动一次，插件会生成 `plugins/nAuth/config.yml` 并启动本地 Node.js 子进程。无需 npm install、独立 nCaptcha 服务、SQLite 驱动或云端密钥。
+3. 看到控制台提示“验证网页已就绪”后，用同一台电脑上的 Minecraft 客户端连接 `127.0.0.1`，点击聊天栏的登录链接。确认页面上的玩家名，首次注册时设置并确认密码，以后只需输入密码。点击“下一步”进入人机验证页。**默认 127.0.0.1 仅供同机测试。远程玩家需要下方的公网配置。**
+4. 已记住账号的浏览器打开链接后直接进入人机验证页。默认只需点击一次“我不是机器人”，验证通过后页面自动提交并显示像素加载动画，收到服务器放行确认后显示成功。可点击“使用密码登录”切回第一步。公共电脑请取消“记住我”。浏览器刷新后请在游戏中用 `/nauth` 重新打开链接。
 
 首次注册在通过人机验证且游戏主线程确认连接仍有效后写入 SQLite。用户名取自服务端的玩家名，按 UUID 识别账号，玩家名忽略大小写查重。同一 UUID 改名后，成功验证会更新玩家名。注册和修改密码时要求 10–128 位，请使用独立密码。
 
 已有 nAuth 账号可继续使用 1–9 位的旧密码。密码和人机验证都通过后，网页会单独提示修改密码。选择“修改并登录”会更新密码并撤销旧的免密凭据，当前浏览器按本次“记住我”的选择重新授权。选择“稍后修改，直接登录”会保留原密码，下次手动输入短密码时再次提醒。两种操作均沿用本次验证和原倒计时。免密登录保持原流程。
 
 **从 1.0 升级前请停服备份整个 `plugins/nAuth/`。** 1.1 首次启动会自动迁移 SQLite，移除原先自选的用户名，保留 UUID、玩家名、密码和免密设备。旧版程序需要配套的旧备份才能回滚。
+
+## 切换 nCaptcha 验证方式
+
+在登录服的 `plugins/nAuth/config.yml` 顶层设置 `captcha-mode`，保存并重启登录服。注册、登录、主动改密和管理员重置后的验证都使用此设置。
+
+| 配置 | 玩家操作 |
+| --- | --- |
+| `captcha-mode: 'click'`（默认） | 点击验证按钮一次，也可聚焦后按回车或空格。后台预先计算 PoW，通过后直接提交，不弹出图片。 |
+| `captcha-mode: 'strict'` | 进入验证页自动弹出一轮图片回正。取消后可点击验证按钮重试。也接受 `normal` 和 `image`。 |
+
+旧配置缺少该项时默认使用 `click`，无需重新生成配置或迁移账号。若希望继续使用原有私有题库，请在升级前加入 `captcha-mode: 'strict'`。单击模式不读取题库。模式拼写错误会阻止验证服务启动，请按控制台提示更正后重启。
 
 ## 登录后修改密码
 
@@ -97,7 +108,7 @@ transfer:
 
 ### Velocity 登录限制
 
-1. 登录服安装 `nAuth-1.4.0.jar`，Velocity 的 `plugins/` 目录安装 `nAuth-Velocity-1.4.0.jar`。其他子服无需安装。代理插件使用 Velocity 3.4.0 API，只需运行代理所需的 Java 环境。
+1. 登录服安装 `nAuth-1.5.0.jar`，Velocity 的 `plugins/` 目录安装 `nAuth-Velocity-1.5.0.jar`。其他子服无需安装。代理插件使用 Velocity 3.4.0 API，只需运行代理所需的 Java 环境。
 2. 首次启动代理会生成 `plugins/nauth-velocity/config.properties`。默认 `auth-server=auth`，将其改为代理中注册的登录服名称。保存后重启代理，确认日志显示 nAuth 已启用并核对登录服名称。登录服未注册或配置读取失败时，插件会拒绝新玩家登录。
 3. 使用 [Velocity 玩家信息转发](https://docs.papermc.io/velocity/player-information-forwarding/)保证登录服收到与代理一致的 UUID 和真实玩家地址。按 [Velocity 后端安全指南](https://docs.papermc.io/velocity/security/)限制后端端口只接受可信代理。直连后端的玩家不会经过代理检查。
 
@@ -132,6 +143,7 @@ trusted-proxies: ['127.0.0.1']
 match-player-ip: true
 timeout-seconds: 180
 remember-days: 30
+captcha-mode: 'click'
 private-puzzles: ''
 ```
 
@@ -140,7 +152,7 @@ private-puzzles: ''
 - `trusted-proxies` 仅列出直接连接 nAuth 的可信反代 IP。保持 8790 仅限反代访问，公网只开放 HTTPS 与游戏端口。代理必须覆盖访客自带的 X-Forwarded-For。如另有 CDN，先在反代安全地还原客户端地址。
 - `match-player-ip` 默认开启，游戏和网页必须来自同一地址。Velocity/BungeeCord 需正确转发玩家地址和 UUID，防火墙应禁止绕过代理直连后端。双栈网络可能让游戏走 IPv4、网页走 IPv6。确需跨网络验证时可设为 false，此时更需防范转发登录链接诱导他人放行。nCaptcha 始终绑定浏览器 IP。
 - `timeout-seconds` 支持 30–900 秒。`remember-days` 支持 1–365 天，每次成功选择记住设备后更新期限，每个账号最多保留 10 个设备凭据。
-- `private-puzzles` 留空时使用 nCaptcha 自带的 10 张演示题图。正式服建议填写 `'private-puzzles'` 并在 `plugins/nAuth/private-puzzles/` 放置至少 32 张内容不同的私有 PNG，建议 256×256，有明确上下方向。也可填写绝对目录。不要放进公开站点或 runtime 目录。指定私有题库后若不满足检查，服务会拒绝启动。
+- 图片模式下，`private-puzzles` 留空时使用 nCaptcha 自带的 10 张演示题图。正式服使用图片模式时建议填写 `'private-puzzles'` 并在 `plugins/nAuth/private-puzzles/` 放置至少 32 张内容不同的私有 PNG，建议 256×256，有明确上下方向。也可填写绝对目录。不要放进公开站点或 runtime 目录。指定私有题库后若不满足检查，图片模式会拒绝启动。
 
 Nginx 示例，替换域名和证书路径。反代须保留 Host，禁止缓存接口响应或记录请求正文。
 
@@ -178,16 +190,16 @@ server {
 - 数据位于 `plugins/nAuth/nauth.sqlite`。备份前正常停服，备份整个数据目录并限制读取权限。SQLite 使用 WAL，勿在运行中仅复制主文件。升级前备份，替换 JAR 后重启，`runtime/` 内容由插件重写。请勿热重载。
 - 插件启动失败或验证进程退出时会拒绝新登录。若日志提示进程退出，检查 Node.js 版本、端口占用、数据目录权限、私有题库和配置，再重启。请确认插件本身在插件列表中已启用，卸载或禁用插件后它无法保护服务器。
 - 游戏和 Node.js 通过子进程标准输入输出通信。登录链接使用一次性随机片段，页面读取后清除。不要转发链接、公开客户端日志或保存请求正文。设备凭据为随机 HttpOnly、SameSite=Strict Cookie，HTTPS 下启用 Secure，SQLite 仅存摘要。密码使用独立盐和 scrypt，参数为 N=65536、r=8、p=2，参考 [OWASP 密码存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt)。
-- 集成本地 nCaptcha 0.2.0 运行文件，位于 `web/ncaptcha/`，保留 [Apache 2.0 许可](web/ncaptcha/LICENSE)。严格模式启用图片挑战和服务端意图绑定，关闭外部 IP 信誉查询。题目与会话状态保存在进程内存中，重启失效。登录失败达到 5 次需重连，账号和来源另有限流。每次认证都要用新令牌。
+- 内置 [nCaptcha 0.2.0（417ea44）](https://github.com/haitang000/nCaptcha/commit/417ea4442b590f7da143aa908355315196ac9060) 运行文件，位于 `web/ncaptcha/`，保留 [Apache 2.0 许可](web/ncaptcha/LICENSE)。两种模式均启用服务端意图绑定并关闭外部 IP 信誉查询。每次认证都要用新令牌。题目与会话状态保存在进程内存中，重启失效。登录失败达到 5 次需重连，账号和来源另有限流。
 
 ## 构建与验收
 
 推送代码、创建或更新 PR 时会自动运行 [GitHub Actions](https://github.com/haitang000/nAuth/actions/workflows/ci.yml)，也可以在 Actions 页面手动运行。流程使用 JDK 21 和 Node.js 24，检查脚本语法、编译两个版本的 Spigot API 目标、执行网页测试并用 MockBukkit 加载打包后的插件。通过后可从该次运行的 Artifacts 下载 JAR、含文档和配置示例的 ZIP 以及 SHA256SUMS。产物保留 14 天。
 
-使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。Bukkit 产物为 `build/libs/nAuth-1.4.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。代理产物为 `velocity/build/libs/nAuth-Velocity-1.4.0.jar`，字节码目标为 17。两端 JAR、配置示例和本说明一起打包为 `build/distributions/nAuth-1.4.0.zip`。
+使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。Bukkit 产物为 `build/libs/nAuth-1.5.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。代理产物为 `velocity/build/libs/nAuth-Velocity-1.5.0.jar`，字节码目标为 17。两端 JAR、配置示例和本说明一起打包为 `build/distributions/nAuth-1.5.0.zip`。
 
 - 默认构建用 Spigot 1.14 编译，再以 26.4.1 API 交叉编译，执行 `node --test test/auth.test.mjs`。另做过 1.16.5、1.18.2、1.20.6、1.21.11 和 26.1.2 API 编译检查。
 - `./gradlew.bat :velocity:test` 可单独运行代理事件测试，覆盖强制入口、命令和插件切服、踢出回退、外部转移、伪造消息、旧会话重放和错误配置。
 - 可选 `./gradlew.bat smoke` 使用 JDK 21、MockBukkit 和 Paper 1.21.11 API 加载实际 JAR，需本机 8790 端口空闲。使用 ZXing 从模拟地图调色板像素解码，检查多玩家隔离、满背包、超时和物品恢复。另覆盖管理员重置权限、离线签发、单服和代理模式下的命令拦截、位置和状态恢复、模拟放行、跨服消息格式、重试冷却和断线取消。
-- 自动化测试覆盖严格模式的 nCaptcha 验证意图、PoW 发题和伪造令牌拒绝。成功流程在隔离测试中省略人工挑战，使用 nCaptcha 自身的令牌签发和消费逻辑。测试代码不进 JAR。API 编译与模拟测试无法代替真实客户端验收。
-- 上线前用真实玩家检查首次绑定、同设备重连、换浏览器输错密码、撤销免密、离线旧链接、超时踢出以及游戏内权限。核对网页域名、IP 转发、图片能否正常回正和完成后能否移动。
+- 自动化测试覆盖单击与图片两种模式的 nCaptcha 验证意图、PoW 发题和伪造令牌拒绝。成功流程在隔离测试中省略人工挑战，使用 nCaptcha 自身的令牌签发和消费逻辑。测试代码不进 JAR。API 编译与模拟测试无法代替真实客户端验收。
+- 上线前用真实玩家检查首次绑定、同设备重连、换浏览器输错密码、撤销免密、离线旧链接、超时踢出以及游戏内权限。核对网页域名、IP 转发、单击能否通过、图片模式能否正常回正和完成后能否移动。

@@ -9,7 +9,6 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Accounts } from '../web/accounts.mjs';
 import { createApp } from '../web/app.mjs';
-import { createCaptcha } from '../web/ncaptcha/src/index.js';
 import { captchaOptions } from '../web/captcha-options.mjs';
 import { resolveCaptchaOptions } from '../web/ncaptcha/src/core.js';
 
@@ -17,14 +16,13 @@ const origin = 'https://login.example.test';
 const credentials = { password: 'test-passphrase-439', remember: true };
 const newTicket = () => randomBytes(32).toString('base64url');
 
-async function setup(t, strict = false) {
+async function setup(t, captchaConfig = { ...captchaOptions(), enabled: false, minTokenAgeMs: 0 }) {
   const dir = mkdtempSync(join(tmpdir(), 'nauth-'));
   const path = join(dir, 'test.sqlite');
   const accounts = new Accounts(path);
   // Integration tests exercise the real intent/token store. Only tests omit the human challenge.
-  const captcha = createCaptcha({ ...captchaOptions, enabled: strict, minTokenAgeMs: 0 });
   const messages = [];
-  const { server, fromGame } = createApp({ accounts, captcha, origin, proxies: ['127.0.0.1'], send(line) {
+  const { server, fromGame, captcha } = createApp({ accounts, captchaConfig, origin, proxies: ['127.0.0.1'], send(line) {
     messages.push(line);
     const [op,, id] = line.split(' ');
     if (op === 'CHECK') fromGame('COMMIT ' + id);
@@ -392,20 +390,49 @@ test('重置码在写入前失效时拒绝提交，过期后不开放重新注�
   assert.ok(accounts.lookup(session).reset_digest);
 });
 
+test('旧配置默认单击验证，图片模式保留一轮和私有题库，非法模式不能关闭验证', () => {
+  assert.equal(resolveCaptchaOptions(captchaOptions()).mode, 'click');
+  assert.equal(captchaOptions('click', 'private').imagesDir, undefined);
+  for (const mode of ['strict', 'normal', ' IMAGE ']) {
+    const config = resolveCaptchaOptions(captchaOptions(mode, 'private'));
+    assert.equal(config.mode, 'strict');
+    assert.equal(config.challengeRounds, 1);
+    assert.equal(config.requireIntent, true);
+    assert.equal(config.imagesDir, 'private');
+    assert.equal(config.requirePrivateImages, true);
+  }
+  assert.throws(() => captchaOptions('off'), /captcha-mode/);
+});
+
+test('默认单击模式由服务端决定，校验操作绑定并拒绝缺少单击验证的登录', async t => {
+  const { post, open, messages } = await setup(t, captchaOptions());
+  const ticket = open();
+  assert.equal((await post('/api/session', { ticket, captchaMode: 'strict' })).body.captchaMode, 'click');
+  const { body: { intent } } = await post('/api/intent', { ticket });
+  const pow = await post('/captcha/v1/pow', { action: 'bind', intent, mode: 'strict' });
+  assert.equal(pow.status, 200);
+  assert.equal(pow.body.mode, 'click');
+  assert.ok(pow.body.minSolveMs > 0 && pow.body.bits >= 20);
+  assert.equal((await post('/captcha/v1/pow', { action: 'login', intent })).status, 403);
+  assert.equal((await post('/api/login', { ticket, token: '0'.repeat(64), ...credentials })).status, 403);
+  assert.deepEqual(messages, []);
+});
+
 test('严格模式发题、静态资源和伪造令牌拒绝', async t => {
-  assert.equal(resolveCaptchaOptions(captchaOptions).challengeRounds, 1);
-  const { base, post, open, messages } = await setup(t, true);
+  const { post, open, messages } = await setup(t, captchaOptions('strict'));
   assert.match((await post('/')).body, /rel="icon".*favicon\.svg/);
   assert.match((await post('/favicon.svg')).body, /<svg /);
   assert.ok((await post('/favicon.ico')).body.startsWith('\x00\x00\x01\x00\x02\x00'));
   assert.equal((await post('/apple-touch-icon.png')).body.slice(1, 4), 'PNG');
-  for (const path of ['/', '/style.css', '/app.js', '/valley.svg', '/captcha/assets/captcha.js', '/captcha/assets/pow-worker.js']) {
+  for (const path of ['/', '/style.css', '/app.js', '/valley.svg', '/captcha/assets/captcha.js?v=417ea44', '/captcha/assets/pow-worker.js']) {
     assert.equal((await post(path)).status, 200);
   }
   const ticket = open();
+  assert.equal((await post('/api/session', { ticket })).body.captchaMode, 'strict');
   const { body: { intent } } = await post('/api/intent', { ticket });
   const pow = await post('/captcha/v1/pow', { action: 'bind', intent });
   assert.equal(pow.status, 200);
+  assert.equal(pow.body.mode, undefined);
   assert.ok(pow.body.bits >= 20);
   assert.equal((await post('/captcha/v1/pow', { action: 'login', intent })).status, 403);
   assert.equal((await post('/api/login', { ticket, token: '0'.repeat(64), ...credentials })).status, 403);

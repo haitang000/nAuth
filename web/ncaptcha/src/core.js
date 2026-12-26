@@ -4,6 +4,7 @@ import { obscurePuzzle, rotatePuzzleToPng } from './image-codec.js';
 import { validSignals } from './signals.js';
 import { assessChallengeBehavior } from './assessment.js';
 import { assessRequestContext } from './request-assessment.js';
+import { assessClickBehavior, clickAgentDigest, clickFingerprint, clickNetworkRisk } from './click.js';
 import { normalizeIp } from './ip.js';
 import { createMemoryStore } from './store.js';
 import { CaptchaError, invalid } from './error.js';
@@ -19,6 +20,8 @@ const defaults = Object.freeze({
   challengeRateLimit: 10, sessionChallengeRateLimit: 5, intentTtlMs: 600000, requireIntent: false,
   requirePrivateImages: false, minPrivateImages: 32,
 });
+const modes = ['strict', 'normal', 'click'];
+const solveTtl = (config, mode) => mode === 'click' ? config.powTtlMs : config.challengeTtlMs;
 export function angleDiff(a, b) { return ((a - b) % 360 + 540) % 360 - 180; }
 function zeroBits(bytes) {
   let n = 0;
@@ -46,9 +49,9 @@ export function resolveCaptchaOptions(options = {}) {
     challengeRateLimit: [1, 100000], sessionChallengeRateLimit: [1, 100000], intentTtlMs: [1, 86400000], minPrivateImages: [1, 100000],
   };
   for (const [key, [min, max]] of Object.entries(ranges)) if (!Number.isInteger(config[key]) || config[key] < min || config[key] > max) throw new TypeError(`${key} 必须是 ${min}–${max} 的整数`);
-  if (typeof config.enabled !== 'boolean' || !['strict', 'normal'].includes(config.mode)) throw new TypeError('enabled 或 mode 配置不正确');
+  if (typeof config.enabled !== 'boolean' || !modes.includes(config.mode)) throw new TypeError('enabled 或 mode 配置不正确');
   if (typeof config.requireIntent !== 'boolean' || typeof config.requirePrivateImages !== 'boolean') throw new TypeError('requireIntent/requirePrivateImages 必须为布尔值');
-  if (config.minTokenAgeMs >= config.tokenTtlMs || config.minSolveMs >= config.challengeTtlMs) throw new TypeError('最短等待必须小于对应有效期');
+  if (config.minTokenAgeMs >= config.tokenTtlMs || config.minSolveMs >= solveTtl(config, config.mode)) throw new TypeError('最短等待必须小于对应有效期');
   config.ipReputation = resolveReputationOptions(config);
   return config;
 }
@@ -61,14 +64,25 @@ export function createCaptchaCore(options = {}, loadPictures) {
   if (typeof namespace !== 'string' || !namespace || namespace.length > 128) throw new TypeError('namespace 配置不正确');
   const store = options.store ?? createMemoryStore({ now });
   for (const method of ['get', 'set', 'delete', 'update']) if (typeof store[method] !== 'function') throw new TypeError(`存储缺少 ${method} 方法`);
-  let pictures;
-  try { pictures = config.enabled ? loadPictures(config) : []; }
-  catch (error) { if (!options.store) void store.close(); throw error; }
-  if (config.enabled && !pictures.length) { if (!options.store) void store.close(); throw new Error('未找到可解码的 PNG 题图，请检查 imagesDir'); }
+  let pictures, method;
+  function setMode(value) {
+    ensureOpen();
+    if (!modes.includes(value)) throw invalid('mode 只能是 normal、strict 或 click');
+    const next = value === 'click' ? 'click' : 'image';
+    if (config.minSolveMs >= solveTtl(config, value)) throw invalid('最短等待必须小于对应有效期');
+    if (config.enabled && next === 'image' && !pictures) {
+      const pool = loadPictures(config);
+      if (!pool.length) throw new Error('未找到可解码的 PNG 题图，请检查 imagesDir');
+      pictures = pool;
+    }
+    method = next;
+  }
   let closed = false;
+  const ensureOpen = () => { if (closed) throw new CaptchaError('CLOSED', '验证码实例已关闭', 503); };
+  try { setMode(config.mode); }
+  catch (error) { if (!options.store) void store.close(); throw error; }
   const key = (kind, id) => `${namespace}:${kind}:${id}`;
   const checkIp = createIpReputationChecker(config.ipReputation, { store, key, now });
-  const ensureOpen = () => { if (closed) throw new CaptchaError('CLOSED', '验证码实例已关闭', 503); };
   const intents = createIntents({ store, key, now, ttlMs: config.intentTtlMs, required: config.requireIntent });
   function baseContext(input) { ensureOpen(); if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid(); return validateContext(input); }
   async function context(input, allowIssued = false) {
@@ -115,14 +129,14 @@ export function createCaptchaCore(options = {}, loadPictures) {
   }
   // 保留本轮最高风险报告；重置浏览器自报字段不能抹去此前观察到的风险。
   const higherRisk = (previous, current) => previous && previous.risk.score > current.risk.score ? previous : current;
-  async function mint(ctx, agentTicket, requestAssessment, solvedRounds = 0) {
+  async function mint(ctx, agentTicket, requestAssessment, solvedRounds = 0, verifiedBy = 'image') {
     if (config.enabled) await enforceIp(ctx);
     const ttlMs = remaining(ctx, config.tokenTtlMs);
     if (ttlMs <= config.minTokenAgeMs) throw new CaptchaError('INTENT_INVALID', '业务验证凭据已过期，请重新开始', 403);
     await intents.markIssued(ctx);
     const agent = await agentLures.advance(ctx, agentTicket, ttlMs);
     const token = crypto.randomBytes(32).toString('hex');
-    await store.set(key('token', token), { ...ctx, agentTicket, solvedRounds, ...(requestAssessment ? { requestAssessment } : {}), issuedAt: now(), expiresAt: now() + ttlMs }, ttlMs);
+    await store.set(key('token', token), { ...ctx, agentTicket, method: config.enabled ? verifiedBy : 'disabled', solvedRounds, ...(requestAssessment ? { requestAssessment } : {}), issuedAt: now(), expiresAt: now() + ttlMs }, ttlMs);
     return { token, expiresInMs: ttlMs, usableAfterMs: config.minTokenAgeMs, ...(agent ? { agent } : {}) };
   }
   async function release(ip, id) {
@@ -147,8 +161,26 @@ export function createCaptchaCore(options = {}, loadPictures) {
         if (!retryAfterMs) times.push(now());
         return { value: times, ttlMs: config.rateWindowMs, result: retryAfterMs };
       });
-      if (wait) throw new CaptchaError('CHALLENGE_RATE_LIMITED', '更换验证图片过于频繁，请稍后再试', 429, { retryAfterMs: wait });
+      if (wait) throw new CaptchaError('CHALLENGE_RATE_LIMITED', '验证次数过多，请稍后再试', 429, { retryAfterMs: wait });
     }
+  }
+  async function verifyClick(ctx, input, proof, frequency) {
+    const elapsedMs = now() - proof.issuedAt;
+    await spendChallengeBudget(ctx);
+    const ipRisk = await enforceIp(ctx);
+    const networkRisk = Math.max(proof.networkRisk, clickNetworkRisk(ipRisk, await reputation(ctx.ip)));
+    const report = assessClickBehavior(input, { requestHeaders: input.requestHeaders, frequency, nowMs: now(),
+      previous: proof.requestAssessment, networkRisk });
+    if (report.passed && elapsedMs >= config.minSolveMs && proof.agentDigest === clickAgentDigest(proof.agentTicket, input.requestHeaders)) {
+      const fresh = await store.update(key('click', clickFingerprint(ctx.ip, input)), expiresAt => {
+        const time = now(), seen = expiresAt > time;
+        const expiry = seen ? expiresAt : time + config.rateWindowMs;
+        return { value: expiry, ttlMs: expiry - time, result: !seen };
+      });
+      if (fresh) return mint(ctx, proof.agentTicket, higherRisk(proof.requestAssessment, report.request), 0, 'click');
+    }
+    await reputation(ctx.ip, true);
+    throw new CaptchaError('BEHAVIOR_REJECTED', '未能确认本次点击，请重试', 403);
   }
   async function challenge(ctx, agentTicket, requestAssessment, solved) {
     const id = crypto.randomBytes(16).toString('hex');
@@ -203,9 +235,13 @@ export function createCaptchaCore(options = {}, loadPictures) {
       const bits = Math.min(28, config.powBits + riskBits + requestAssessment.risk.powBits + (failures >= 20 ? 4 : failures >= 8 ? 3 : failures >= 3 ? 2 : 0));
       const prefix = crypto.randomBytes(16).toString('hex');
       const ttlMs = remaining(ctx, config.powTtlMs);
+      if (method === 'click' && ttlMs <= config.minSolveMs) throw new CaptchaError('INTENT_INVALID', '业务验证凭据即将过期，请重新开始', 403);
       const agent = await agentLures.issue(ctx, prefix);
-      await store.set(key('pow', prefix), { ...ctx, bits, requestAssessment, agentTicket: prefix, expiresAt: now() + ttlMs }, ttlMs);
-      return { prefix, bits, expiresInMs: ttlMs, agent };
+      const issuedAt = now(), click = method === 'click';
+      await store.set(key('pow', prefix), { ...ctx, bits, requestAssessment, agentTicket: prefix, method,
+        ...(click ? { issuedAt, networkRisk: clickNetworkRisk(ipRisk, failures), agentDigest: clickAgentDigest(prefix, input.requestHeaders) } : {}),
+        expiresAt: issuedAt + ttlMs }, ttlMs);
+      return { prefix, bits, expiresInMs: ttlMs, agent, ...(click ? { mode: 'click', minSolveMs: config.minSolveMs } : {}) };
     },
     async reportAgent(input) {
       const { ctx } = await context(input, true);
@@ -222,7 +258,7 @@ export function createCaptchaCore(options = {}, loadPictures) {
       // 先校验绑定：IP、用途或会话不符只拒绝本次请求，不销毁原上下文的 PoW。
       const accepted = await store.update(key('pow', pow.prefix), record => {
         if (!record) return { result: null };
-        if (!same(record, ctx)) return { value: record, ttlMs: record.expiresAt - now(), result: null };
+        if (!same(record, ctx) || (record.method ?? 'image') !== method) return { value: record, ttlMs: record.expiresAt - now(), result: null };
         if (zeroBits(crypto.createHash('sha256').update(pow.prefix + pow.nonce).digest()) < record.bits) return { result: null };
         return { result: record };
       });
@@ -233,14 +269,16 @@ export function createCaptchaCore(options = {}, loadPictures) {
       }
       // 先消费已绑定的 PoW；去掉蜜罐字段也不能重放本轮凭证。
       if (agentDetected) { await reputation(ctx.ip, true); throw botDetected(); }
+      if (accepted.method === 'click') return verifyClick(ctx, input, accepted, frequency);
       if (!validSignals(trajectory, formBehavior, hints)) { await reputation(ctx.ip, true); throw invalid(); }
       await enforceIp(ctx);
-      // 行为数据全部由客户端自报，不能单独作为签发凭据；normal 保留为兼容别名。
+      // normal 仍是 strict 的兼容别名，请求体不能选择免图片验证。
       const requestAssessment = assessRequestContext(hints, { requestHeaders: input.requestHeaders, frequency, nowMs: now() });
       return challenge(ctx, accepted.agentTicket, higherRisk(accepted.requestAssessment, requestAssessment));
     },
     async solveChallenge(input) {
       const { ctx, frequency } = await context(input);
+      if (method !== 'image') throw invalid('当前模式不支持图片挑战');
       const agentDetected = hasAgentSignal(input);
       const { id, angle, pointer = 'mouse', trajectory = null, hints = null, keyboard = null } = input;
       if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) || !Number.isFinite(angle) || Math.abs(angle) > 360000 || !['mouse', 'touch', 'pen', 'keyboard'].includes(pointer)) throw invalid();
@@ -291,13 +329,14 @@ export function createCaptchaCore(options = {}, loadPictures) {
         if (!record) return { result: false };
         // A mismatched IP/action must not invalidate a token bound to another context.
         if (!same(record, ctx)) return { value: record, ttlMs: record.expiresAt - now(), result: false };
-        if (config.enabled && (record.solvedRounds ?? 1) < config.challengeRounds) return { result: false };
+        if (config.enabled && ((record.method ?? 'image') !== method ||
+          (method === 'image' && (record.solvedRounds ?? 1) < config.challengeRounds))) return { result: false };
         if (now() - record.issuedAt < config.minTokenAgeMs) return { value: record, ttlMs: record.expiresAt - now(), result: false };
         return { result: record };
       });
       return !!result && await agentLures.allowed(ctx, result.agentTicket) && await intents.consume(result, ctx);
     },
-    setMode(value) { ensureOpen(); if (!['normal', 'strict'].includes(value)) throw invalid('mode 只能是 normal 或 strict'); },
+    setMode,
     async close() { if (closed) return; closed = true; if (!options.store) await store.close(); },
   };
 }

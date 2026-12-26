@@ -154,7 +154,8 @@ async function start() {
     return;
   }
   const started = Date.now();
-  const { player, action, remaining, remembered, days } = await withLoader('正在连接游戏服务器…', 'session');
+  const { player, action, remaining, remembered, days, captchaMode } = await withLoader('正在连接游戏服务器…', 'session');
+  const clickMode = captchaMode === 'click';
   const bind = action === 'bind';
   const changing = action === 'change_password';
   const resetting = action === 'reset_password';
@@ -201,6 +202,7 @@ async function start() {
     : '通过后会自动以 ' + player + ' 的身份进入游戏。';
   if (changing) $('#verifyMessage').textContent = '完成验证后将核对旧密码并保存新密码。';
   if (resetting) $('#verifyMessage').textContent = '完成验证后将核对重置码，保存新密码并登录。';
+  if (clickMode) $('#verifyHeading').textContent = '点击立即验证';
   let useDevice = action === 'login' && remembered;
   let submitting = false;
   let reminder;
@@ -223,14 +225,10 @@ async function start() {
     $('#verifyHeading').focus({ preventScroll: true });
   }
 
-  // Start once on entry. Cancellation and failed submissions leave manual retry available.
+  // Only the image challenge can start automatically. The click widget records its own activation.
   function startVerification() {
     showVerification();
-    void widget.verify().catch(error => {
-      if (error.name !== 'AbortError' && error.status === 410 && current === verification) {
-        finish('链接已失效', changing ? retryChange : error.message);
-      }
-    });
+    if (!clickMode) void widget.verify().catch(() => {}); // Errors are displayed by nCaptcha.
   }
 
   function showReminder(message = '') {
@@ -317,9 +315,13 @@ async function start() {
   }
 
   widget = Captcha.render(captchaBox, {
-    form, action, prewarm: false,
+    form, action, prewarm: clickMode,
     intent: async signal => (await api('intent', {}, signal)).intent,
     onSuccess: submitVerified,
+    onError(error) {
+      if (error.status === 410 && current === verification)
+        finish('链接已失效', changing ? retryChange : error.message);
+    },
     onStateChange(state) {
       if (state === 'loading') $('#verifyError').textContent = '';
     }

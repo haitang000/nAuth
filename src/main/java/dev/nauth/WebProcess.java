@@ -36,7 +36,8 @@ final class WebProcess implements AutoCloseable {
                 "runtime/server.mjs", origin, config.getString("bind-host", "127.0.0.1"),
                 Integer.toString(config.getInt("port")), Integer.toString(config.getInt("remember-days")),
                 String.join(",", config.getStringList("trusted-proxies")),
-                config.getString("private-puzzles", ""), Boolean.toString(config.getBoolean("match-player-ip", true)));
+                config.getString("private-puzzles", ""), Boolean.toString(config.getBoolean("match-player-ip", true)),
+                config.getString("captcha-mode", "click"));
         pb.directory(data.toFile());
         pb.redirectError(ProcessBuilder.Redirect.INHERIT);
         child = pb.start();
