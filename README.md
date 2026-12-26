@@ -7,7 +7,7 @@ Bukkit 系列网页登录插件，支持单服和代理网络的独立登录服�
 ## 安装与本机试用
 
 1. 在 Minecraft 服务端所在机器安装 **Node.js 24**，确认启动 Minecraft 的系统用户可以运行 `node --version`。若使用面板或容器，请在同一容器内提供 Node.js 和启动子进程的权限。Java 版本按游戏服务端要求选择。
-2. 停服，把 `build/libs/nAuth-1.3.0.jar` 放到服务端 `plugins/`。先在测试服停用其他登录插件，避免重复拦截。启动一次，插件会生成 `plugins/nAuth/config.yml` 并启动本地 Node.js 子进程。无需 npm install、独立 nCaptcha 服务、SQLite 驱动或云端密钥。
+2. 停服，把 `build/libs/nAuth-1.4.0.jar` 放到服务端 `plugins/`。先在测试服停用其他登录插件，避免重复拦截。启动一次，插件会生成 `plugins/nAuth/config.yml` 并启动本地 Node.js 子进程。无需 npm install、独立 nCaptcha 服务、SQLite 驱动或云端密钥。
 3. 看到控制台提示“验证网页已就绪”后，用同一台电脑上的 Minecraft 客户端连接 `127.0.0.1`，点击聊天栏的登录链接。确认页面上的玩家名，首次注册时设置并确认密码，以后只需输入密码。点击“下一步”会直接弹出图片验证。**默认 127.0.0.1 仅供同机测试。远程玩家需要下方的公网配置。**
 4. 已记住账号的浏览器打开链接后会直接弹出图片验证。完成一轮图片回正后，页面自动提交并显示像素加载动画，收到服务器放行确认后显示成功。若取消弹窗，可点击“我不是机器人”重试，或点击“使用密码登录”切回第一步。公共电脑请取消“记住我”。浏览器刷新后请在游戏中用 `/nauth` 重新打开链接。
 
@@ -25,7 +25,7 @@ Bukkit 系列网页登录插件，支持单服和代理网络的独立登录服�
 
 链接有效期沿用 `timeout-seconds`，只能使用一次。重新获取链接会使先前的改密链接失效。中途退出网页不会踢出游戏。若在登录服发起改密时正在等待自动跨服，插件会取消待发送的跨服请求，之后可执行 `/nauth retry`。离开登录服后需重新获取链接。
 
-单服和登录服无需额外配置。**要在 Velocity 大厅或其他子服使用这条命令**，请将两端更新到 1.3.0，在代理的 `plugins/nauth-velocity/config.properties` 中填写与登录服相同的 `public-url`，保存后重启代理。示例如下。
+单服和登录服无需额外配置。**要在 Velocity 大厅或其他子服使用这条命令**，请将两端更新到相同版本，在代理的 `plugins/nauth-velocity/config.properties` 中填写与登录服相同的 `public-url`，保存后重启代理。示例如下。
 
 ```properties
 auth-server=auth
@@ -33,6 +33,14 @@ public-url=https://login.example.com
 ```
 
 代理需要能访问该地址。使用反向代理时，请向 nAuth 转发 `POST /api/proxy-password` 和 `Authorization` 请求头，避免记录请求头、正文和响应。生产环境使用 HTTPS。代理仅在已验证的连接上申请改密链接，断线时通知登录服撤销。代理断线通知无法送达时，已签发链接会在原期限内失效。连续在线超过 24 小时或登录服重启后，须重新连接以恢复跨服改密能力。此设置留空时，仅能在安装了 Bukkit 版 nAuth 的服务器上使用命令。
+
+## 管理员重置密码
+
+1. 先通过可信渠道核实玩家身份，确认账号的玩家名或完整 UUID。在登录服控制台执行 `nauth resetpassword Steve`，或由已登录且有 `nauth.resetpassword` 权限的管理员在登录服执行 `/nauth resetpassword Steve`。默认 OP 拥有该权限。支持离线玩家，玩家名忽略大小写。管理员忘记自己的密码时请用控制台重置。
+2. 将命令返回的一次性重置码私下交给玩家。**重置码有效期为 15 分钟，重新签发会立即作废前一个码。** 控制台输出和客户端聊天记录可能保留重置码，请限制日志访问，不要公开转发。
+3. 玩家重新进服，点击登录链接或扫描地图二维码，在网页输入重置码，设置并确认 10–128 位的新密码。通过一轮 nCaptcha 后自动登录。若网页倒计时结束，重置码仍有效时可以重新进服继续。
+
+签发后保留账号和 UUID 绑定，立即作废旧密码、所有浏览器免密凭据、旧登录链接及跨服改密授权。码过期后旧密码不会恢复，请重新签发。登录服会断开该玩家的连接。若玩家已在其他子服，重置不会断开现有代理连接，怀疑账号被盗时请同时在代理端将其踢下线。
 
 ## 用手机扫描登录地图
 
@@ -89,7 +97,7 @@ transfer:
 
 ### Velocity 登录限制
 
-1. 登录服安装 `nAuth-1.3.0.jar`，Velocity 的 `plugins/` 目录安装 `nAuth-Velocity-1.3.0.jar`。其他子服无需安装。代理插件使用 Velocity 3.4.0 API，只需运行代理所需的 Java 环境。
+1. 登录服安装 `nAuth-1.4.0.jar`，Velocity 的 `plugins/` 目录安装 `nAuth-Velocity-1.4.0.jar`。其他子服无需安装。代理插件使用 Velocity 3.4.0 API，只需运行代理所需的 Java 环境。
 2. 首次启动代理会生成 `plugins/nauth-velocity/config.properties`。默认 `auth-server=auth`，将其改为代理中注册的登录服名称。保存后重启代理，确认日志显示 nAuth 已启用并核对登录服名称。登录服未注册或配置读取失败时，插件会拒绝新玩家登录。
 3. 使用 [Velocity 玩家信息转发](https://docs.papermc.io/velocity/player-information-forwarding/)保证登录服收到与代理一致的 UUID 和真实玩家地址。按 [Velocity 后端安全指南](https://docs.papermc.io/velocity/security/)限制后端端口只接受可信代理。直连后端的玩家不会经过代理检查。
 
@@ -162,10 +170,11 @@ server {
 | 已验证玩家 `/nauth forget` | 撤销该账号全部浏览器的免密凭据，当前连接继续有效 |
 | 已验证玩家 `/nauth retry` | 跨服开启时重新请求连接配置的目标服 |
 | 已验证管理员 `/nauth setspawn` | 设定固定验证点，需要 `nauth.setspawn` 权限，默认 OP 拥有 |
+| 登录服管理员或控制台 `/nauth resetpassword <玩家名或 UUID>` | 签发一次性重置码，需要 `nauth.resetpassword` 权限，默认 OP 拥有 |
 | 控制台 `nauth` | 显示服务状态和等待验证人数 |
 
 - 待验证玩家会受到 Bukkit 事件限制，覆盖移动、传送、聊天、命令、背包、方块、物品交互和伤害等。其他插件的登录奖励、代理端命令、自定义数据包或直接执行的操作仍需单独检查。支持普通 Bukkit/Spigot/Paper 服务端，不支持 Folia 和多台登录服共享会话。
-- **离线服首次绑定有抢注风险。** 人机验证不能证明玩家拥有某个正版角色。已有离线服上线前应限制首批进服名单并核验原玩家，尤其是管理员。不要直接沿用未核验的离线 OP 权限。切换在线模式或代理 UUID 规则前请先规划数据迁移。当前版本不提供自助找回密码。
+- **离线服首次绑定有抢注风险。** 人机验证不能证明玩家拥有某个正版角色。已有离线服上线前应限制首批进服名单并核验原玩家，尤其是管理员。不要直接沿用未核验的离线 OP 权限。切换在线模式或代理 UUID 规则前请先规划数据迁移。忘记密码请联系管理员重置。
 - 数据位于 `plugins/nAuth/nauth.sqlite`。备份前正常停服，备份整个数据目录并限制读取权限。SQLite 使用 WAL，勿在运行中仅复制主文件。升级前备份，替换 JAR 后重启，`runtime/` 内容由插件重写。请勿热重载。
 - 插件启动失败或验证进程退出时会拒绝新登录。若日志提示进程退出，检查 Node.js 版本、端口占用、数据目录权限、私有题库和配置，再重启。请确认插件本身在插件列表中已启用，卸载或禁用插件后它无法保护服务器。
 - 游戏和 Node.js 通过子进程标准输入输出通信。登录链接使用一次性随机片段，页面读取后清除。不要转发链接、公开客户端日志或保存请求正文。设备凭据为随机 HttpOnly、SameSite=Strict Cookie，HTTPS 下启用 Secure，SQLite 仅存摘要。密码使用独立盐和 scrypt，参数为 N=65536、r=8、p=2，参考 [OWASP 密码存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt)。
@@ -175,10 +184,10 @@ server {
 
 推送代码、创建或更新 PR 时会自动运行 [GitHub Actions](https://github.com/haitang000/nAuth/actions/workflows/ci.yml)，也可以在 Actions 页面手动运行。流程使用 JDK 21 和 Node.js 24，检查脚本语法、编译两个版本的 Spigot API 目标、执行网页测试并用 MockBukkit 加载打包后的插件。通过后可从该次运行的 Artifacts 下载 JAR、含文档和配置示例的 ZIP 以及 SHA256SUMS。产物保留 14 天。
 
-使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。Bukkit 产物为 `build/libs/nAuth-1.3.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。代理产物为 `velocity/build/libs/nAuth-Velocity-1.3.0.jar`，字节码目标为 17。两端 JAR、配置示例和本说明一起打包为 `build/distributions/nAuth-1.3.0.zip`。
+使用 JDK 17 或 21、Node.js 24 和随仓库提供的 Gradle Wrapper。Windows 执行 `./gradlew.bat clean build`，Linux 执行 `sh gradlew clean build`。构建首次下载经 SHA-256 校验的 Spigot API。Bukkit 产物为 `build/libs/nAuth-1.4.0.jar`，Java 字节码目标为 8，[plugin.yml 的 api-version](https://docs.papermc.io/paper/dev/plugin-yml/#api-version) 为 1.14。代理产物为 `velocity/build/libs/nAuth-Velocity-1.4.0.jar`，字节码目标为 17。两端 JAR、配置示例和本说明一起打包为 `build/distributions/nAuth-1.4.0.zip`。
 
 - 默认构建用 Spigot 1.14 编译，再以 26.4.1 API 交叉编译，执行 `node --test test/auth.test.mjs`。另做过 1.16.5、1.18.2、1.20.6、1.21.11 和 26.1.2 API 编译检查。
 - `./gradlew.bat :velocity:test` 可单独运行代理事件测试，覆盖强制入口、命令和插件切服、踢出回退、外部转移、伪造消息、旧会话重放和错误配置。
-- 可选 `./gradlew.bat smoke` 使用 JDK 21、MockBukkit 和 Paper 1.21.11 API 加载实际 JAR，需本机 8790 端口空闲。使用 ZXing 从模拟地图调色板像素解码，检查多玩家隔离、满背包、超时和物品恢复。另覆盖单服和代理模式下的命令拦截、位置和状态恢复、模拟放行、跨服消息格式、重试冷却和断线取消。
+- 可选 `./gradlew.bat smoke` 使用 JDK 21、MockBukkit 和 Paper 1.21.11 API 加载实际 JAR，需本机 8790 端口空闲。使用 ZXing 从模拟地图调色板像素解码，检查多玩家隔离、满背包、超时和物品恢复。另覆盖管理员重置权限、离线签发、单服和代理模式下的命令拦截、位置和状态恢复、模拟放行、跨服消息格式、重试冷却和断线取消。
 - 自动化测试覆盖严格模式的 nCaptcha 验证意图、PoW 发题和伪造令牌拒绝。成功流程在隔离测试中省略人工挑战，使用 nCaptcha 自身的令牌签发和消费逻辑。测试代码不进 JAR。API 编译与模拟测试无法代替真实客户端验收。
 - 上线前用真实玩家检查首次绑定、同设备重连、换浏览器输错密码、撤销免密、离线旧链接、超时踢出以及游戏内权限。核对网页域名、IP 转发、图片能否正常回正和完成后能否移动。

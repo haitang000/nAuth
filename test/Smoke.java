@@ -119,6 +119,47 @@ public class Smoke {
         if (p.isOnline() || !java.util.Arrays.equals(before, inventory.getContents()))
             throw new AssertionError("inventory not restored on timeout");
     }
+    static void adminReset(MapServer server, NAuth plugin, PlayerMock admin, PlayerMock target) throws Exception {
+        var resets = (Map<?,?>)field(plugin, "resets");
+        var command = plugin.getCommand("nauth");
+        var args = new String[]{"resetpassword", target.getName()};
+        plugin.onCommand(admin, command, "nauth", args);
+        if (!resets.isEmpty()) throw new AssertionError("regular user allowed to reset");
+        target.setOp(true);
+        plugin.onCommand(target, command, "nauth", new String[]{"resetpassword", admin.getName()});
+        if (!resets.isEmpty()) throw new AssertionError("unverified op allowed to reset");
+        target.setOp(false);
+        // Seed only the isolated MockBukkit database, using the packaged web runtime.
+        var seed = new ProcessBuilder("node", "--input-type=module", "-e", """
+            import { Accounts } from './runtime/accounts.mjs';
+            const accounts = new Accounts('nauth.sqlite');
+            const session = { uuid: process.argv[1], player: process.argv[2] };
+            accounts.commit(session, await accounts.newPassword('fixture-password'), null, true, 1);
+            accounts.close();
+            """, target.getUniqueId().toString(), target.getName())
+                .directory(plugin.getDataFolder()).inheritIO().start();
+        if (seed.waitFor()!=0) throw new AssertionError("test account setup failed");
+        var console = server.getConsoleSender();
+        plugin.onCommand(console, command, "nauth", args);
+        for (int i=0; i<100 && !resets.isEmpty(); i++) {
+            Thread.sleep(10);
+            server.getScheduler().performTicks(2);
+        }
+        if (!resets.isEmpty() || target.isOnline()) throw new AssertionError("pending login survived reset");
+        boolean issued = false;
+        for (String message; (message=console.nextMessage())!=null;) {
+            if (message.matches("[A-Za-z0-9_-]{22}")) issued = true;
+        }
+        if (!issued) throw new AssertionError("missing reset code");
+        admin.setOp(true);
+        plugin.onCommand(admin,command,"nauth",new String[]{"resetpassword",target.getUniqueId().toString()});
+        if (resets.size()!=1) throw new AssertionError("verified op denied");
+        for (int i=0; i<100 && !resets.isEmpty(); i++) {
+            Thread.sleep(10);
+            server.getScheduler().performTicks(2);
+        }
+        if (!resets.isEmpty()) throw new AssertionError("offline reset timed out");
+    }
     public static void main(String[] args) throws Exception {
         runSmoke(false);
         runSmoke(true);
@@ -281,6 +322,7 @@ public class Smoke {
             if (!changes.isEmpty()) throw new AssertionError("change not completed");
             crowdedInventory(server, plugin, true);
             crowdedInventory(server, plugin, false);
+            if (!proxy) adminReset(server, plugin, p, peer);
             p.setOp(true);
             plugin.onCommand(p,plugin.getCommand("nauth"),"nauth",new String[]{"setspawn"});
             if (config.getInt("waiting-point.x")!=7) throw new AssertionError("slab accepted");

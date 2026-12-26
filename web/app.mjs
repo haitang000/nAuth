@@ -9,7 +9,9 @@ import { Problem } from './accounts.mjs';
 
 const publicFiles = new Map([
   ['/', 'index.html', 'text/html'], ['/app.js', 'app.js', 'text/javascript'],
-  ['/style.css', 'style.css', 'text/css'], ['/valley.svg', 'valley.svg', 'image/svg+xml']
+  ['/style.css', 'style.css', 'text/css'], ['/valley.svg', 'valley.svg', 'image/svg+xml'],
+  ['/favicon.svg', 'favicon.svg', 'image/svg+xml'], ['/favicon.ico', 'favicon.ico', 'image/x-icon'],
+  ['/apple-touch-icon.png', 'apple-touch-icon.png', 'image/png']
 ].map(([path, file, type]) => [path, { type, data: readFileSync(new URL('./public/' + file, import.meta.url)) }]));
 const expired = () => new Problem('链接已失效，请回到游戏重新获取链接。', 410);
 const nonce = () => randomBytes(32).toString('base64url');
@@ -52,8 +54,24 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
   }
 
   function fromGame(line) {
-    const [op, id, uuid, encoded, until, ip] = line.split(' ');
-    if (op === 'OPEN' || op === 'CHANGE' || op === 'GRANT') {
+    const fields = line.split(' ');
+    const [op, id] = fields;
+    if (op === 'RESET') {
+      const encodedTarget = fields[2];
+      if (fields.length !== 3 || !/^[\w-]{43}$/.test(id) || !/^[\w-]{1,180}$/.test(encodedTarget)) return;
+      try {
+        const target = Buffer.from(encodedTarget, 'base64url').toString('utf8');
+        const account = accounts.resetPassword(target);
+        revokeProxy(account.uuid);
+        for (const session of sessions.values()) {
+          if (session.uuid === account.uuid) close(session.id);
+        }
+        send(['RESET_OK', id, account.uuid, Buffer.from(account.player).toString('base64url'), account.code].join(' '));
+      } catch (error) {
+        send('RESET_ERROR ' + id + (error.status === 404 ? ' NOT_FOUND' : ' FAILED'));
+      }
+    } else if (op === 'OPEN' || op === 'CHANGE' || op === 'GRANT') {
+      const [, , uuid, encoded, until, ip] = fields;
       if (!/^[\w-]{43}$/.test(id) || !/^[a-f0-9-]{36}$/.test(uuid) || !isIP(ip) || !Number.isSafeInteger(+until)) return;
       const player = Buffer.from(encoded, 'base64url').toString('utf8');
       const session = { id, uuid, player, expires: +until, ip: normalizeIp(ip), attempts: 0 };
@@ -185,7 +203,7 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
     if (req.headers.host?.toLowerCase() !== url.host) throw new Problem('请使用游戏内的登录地址。', 403);
     if (req.method === 'GET' && publicFiles.has(req.url)) {
       const file = publicFiles.get(req.url);
-      res.writeHead(200, { 'Content-Type': file.type + '; charset=utf-8' });
+      res.writeHead(200, { 'Content-Type': file.type.startsWith('text/') ? file.type + '; charset=utf-8' : file.type });
       return res.end(file.data);
     }
     if (req.method === 'POST' && req.url === '/api/proxy-password') return proxyPassword(req, res);
@@ -204,10 +222,12 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
     const name = (secure ? '__Host-' : '') + 'nauth_' + s.uuid;
     const cookie = req.headers.cookie?.split(';').map(v => v.trim()).find(v => v.startsWith(name + '='))?.slice(name.length + 1);
     const account = accounts.lookup(s);
-    const action = s.changing ? 'change_password' : account ? 'login' : 'bind';
+    if (account?.reset_digest && (s.changing || account.reset_expires <= Date.now()))
+      throw new Problem('请联系管理员获取有效的重置码后重新进服。', 410);
+    const action = s.changing ? 'change_password' : account?.reset_digest ? 'reset_password' : account ? 'login' : 'bind';
     if (s.changing && !account) throw new Problem('账号不存在，请联系服主。', 409);
     if (req.url === '/api/session') {
-      const trusted = !s.changing && account && accounts.trusted(s.uuid, cookie);
+      const trusted = action === 'login' && accounts.trusted(s.uuid, cookie);
       return sendJson(res, 200, { player: s.player, action, remaining: s.expires - Date.now(),
         remembered: Boolean(trusted), days });
     }

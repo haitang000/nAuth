@@ -23,6 +23,7 @@ public class NAuth extends JavaPlugin implements Listener {
     private final Map<UUID, Player> verified = new ConcurrentHashMap<>();
     private final Map<UUID, Session> pending = new HashMap<>();
     private final Map<UUID, PasswordChange> changes = new HashMap<>();
+    private final Map<String, ResetRequest> resets = new HashMap<>();
     private WebProcess web;
     private WaitingArea area;
     private LoginMaps maps;
@@ -31,6 +32,12 @@ public class NAuth extends JavaPlugin implements Listener {
     private String origin;
     private int timeout;
     private boolean ready;
+
+    private static final class ResetRequest {
+        final CommandSender sender;
+        final long deadline = System.currentTimeMillis() + 10000;
+        ResetRequest(CommandSender sender) { this.sender = sender; }
+    }
 
     private static final class PasswordChange {
         final Player player;
@@ -102,6 +109,7 @@ public class NAuth extends JavaPlugin implements Listener {
         if (web != null) web.close();
         pending.clear();
         changes.clear();
+        resets.clear();
         verified.clear();
     }
 
@@ -246,8 +254,84 @@ public class NAuth extends JavaPlugin implements Listener {
         link(player, origin + "/#" + change.token, "【点击修改密码】");
     }
 
+    private boolean canReset(CommandSender sender) {
+        if (sender instanceof ConsoleCommandSender) return true;
+        if (!(sender instanceof Player)) return false;
+        Player admin = (Player) sender;
+        return admin.isOnline() && !locked(admin) && getServer().getPlayer(admin.getUniqueId()) == admin
+                && admin.hasPermission("nauth.resetpassword");
+    }
+
+    private void resetPassword(CommandSender sender, String[] args) {
+        if (!canReset(sender)) {
+            sender.sendMessage("§c[nAuth] 需要登录并拥有 nauth.resetpassword 权限。");
+            return;
+        }
+        if (args.length != 2 || args[1].isEmpty() || args[1].getBytes(StandardCharsets.UTF_8).length > 128) {
+            sender.sendMessage("§e用法 /nauth resetpassword <玩家名或 UUID>，请勿附带密码。");
+            return;
+        }
+        if (sender instanceof Player && (sender.getName().equalsIgnoreCase(args[1])
+                || ((Player) sender).getUniqueId().toString().equalsIgnoreCase(args[1]))) {
+            sender.sendMessage("§e请使用 /nauth changepassword 修改自己的密码。忘记密码时请由控制台重置。");
+            return;
+        }
+        if (!ready || !web.alive()) {
+            sender.sendMessage("§c[nAuth] 验证服务暂不可用。");
+            return;
+        }
+        String id = nonce();
+        resets.put(id, new ResetRequest(sender));
+        String target = Base64.getUrlEncoder().withoutPadding().encodeToString(args[1].getBytes(StandardCharsets.UTF_8));
+        web.send("RESET " + id + " " + target);
+    }
+
+    private void resetResult(String[] msg) {
+        ResetRequest request = resets.remove(msg[1]);
+        if (msg[0].equals("RESET_ERROR")) {
+            if (request != null && canReset(request.sender)) request.sender.sendMessage(msg[2].equals("NOT_FOUND")
+                    ? "§c[nAuth] 未找到该玩家的账号，请核对注册名或 UUID。" : "§c[nAuth] 重置失败，请检查数据库。");
+            return;
+        }
+        // Even a late success must invalidate the old connection.
+        UUID uuid = UUID.fromString(msg[2]);
+        String playerName = new String(Base64.getUrlDecoder().decode(msg[3]), StandardCharsets.UTF_8);
+        closeChange(changes.get(uuid));
+        if (transfer != null) transfer.cancel(uuid);
+        Player player = verified.remove(uuid);
+        Session session = pending.get(uuid);
+        String reason = "管理员已重置密码，请取得重置码后重新连接。";
+        if (session != null) reject(session, reason);
+        if (player != null && player.isOnline()) player.kickPlayer(reason);
+        if (request == null) {
+            getLogger().warning("玩家 " + playerName + " 的密码重置在超时后完成，请重新签发重置码。");
+            return;
+        }
+        CommandSender sender = request.sender;
+        getLogger().info(sender.getName() + " 已重置玩家 " + playerName + " 的密码 (" + uuid + ")");
+        if (!canReset(sender)) return;
+        sender.sendMessage("§a[nAuth] 已重置 " + playerName + " 的密码。请核实身份后私下转交重置码，15 分钟内有效。");
+        String code = msg[4];
+        if (sender instanceof Player) {
+            try {
+                ChatLink.copyCode((Player) sender, code);
+                return;
+            } catch (IllegalArgumentException | LinkageError | UnsupportedOperationException ignored) {
+                // COPY_TO_CLIPBOARD is not available on older Spigot releases.
+            }
+        }
+        sender.sendMessage(code);
+    }
+
     // Load the Spigot chat classes only when available on the server.
     private static final class ChatLink {
+        static void copyCode(Player player, String code) {
+            TextComponent link = new TextComponent(code + "  [点击复制]");
+            link.setColor(net.md_5.bungee.api.ChatColor.AQUA);
+            link.setClickEvent(new ClickEvent(ClickEvent.Action.valueOf("COPY_TO_CLIPBOARD"), code));
+            player.spigot().sendMessage(link);
+        }
+
         static void show(Player player, String url, String label) {
             TextComponent link = new TextComponent(label);
             link.setBold(true);
@@ -305,6 +389,9 @@ public class NAuth extends JavaPlugin implements Listener {
             web.close();
             web = null;
             changes.clear();
+            for (ResetRequest request : resets.values())
+                if (canReset(request.sender)) request.sender.sendMessage("§c[nAuth] 重置结果未知，请在服务恢复后重新签发。");
+            resets.clear();
             getLogger().severe("验证进程退出，暂停新玩家登录。请检查日志和配置并重启。");
             for (Session s : new ArrayList<>(pending.values())) reject(s, "验证服务暂不可用");
             pending.clear();
@@ -318,6 +405,10 @@ public class NAuth extends JavaPlugin implements Listener {
                 continue;
             }
             String[] msg = line.split(" ");
+            if ((msg.length == 5 && msg[0].equals("RESET_OK")) || (msg.length == 3 && msg[0].equals("RESET_ERROR"))) {
+                resetResult(msg);
+                continue;
+            }
             if (msg.length != 3) continue;
             UUID uuid = UUID.fromString(msg[1]);
             if (msg[0].equals("CHECK_CHANGE") || msg[0].equals("CHANGED")) {
@@ -355,6 +446,11 @@ public class NAuth extends JavaPlugin implements Listener {
         long now = System.currentTimeMillis();
         boolean checkPoint = ++maintenance % 5 == 0;
         if (checkPoint) changes.values().removeIf(change -> change.expires <= now);
+        if (checkPoint) resets.values().removeIf(request -> {
+            if (request.deadline > now) return false;
+            if (canReset(request.sender)) request.sender.sendMessage("§c[nAuth] 重置请求超时，请重新签发。");
+            return true;
+        });
         for (Session s : new ArrayList<>(pending.values())) {
             if (s.expires <= now) {
                 reject(s, "网页验证超时，请重新连接");
@@ -373,6 +469,10 @@ public class NAuth extends JavaPlugin implements Listener {
     }
 
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length > 0 && "resetpassword".equalsIgnoreCase(args[0])) {
+            resetPassword(sender, args);
+            return true;
+        }
         if (!(sender instanceof Player)) {
             sender.sendMessage(ready ? "nAuth 运行中，待验证人数 " + pending.size() : "nAuth 未就绪");
             return true;

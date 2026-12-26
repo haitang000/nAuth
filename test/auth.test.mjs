@@ -299,6 +299,12 @@ test('跨服改密绑定当前代理连接，支持短旧密码并在断线后�
   assert.equal((await proxy('close')).status, 204);
   assert.equal((await post('/api/session', { ticket: second })).status, 410);
   assert.equal((await proxy('open')).status, 403);
+  grant();
+  const beforeReset = (await proxy('open')).body;
+  assert.match(beforeReset, /^[\w-]{43}$/);
+  fromGame('RESET ' + newTicket() + ' ' + Buffer.from(uuid).toString('base64url'));
+  assert.equal((await post('/api/session', { ticket: beforeReset })).status, 410);
+  assert.equal((await proxy('open')).status, 403);
 });
 
 test('主动改密尚未提交时断线，保留旧密码', async t => {
@@ -317,9 +323,82 @@ test('主动改密尚未提交时断线，保留旧密码', async t => {
   await accounts.prepare({ uuid, player: 'Juniper' }, { password: 'small' });
 });
 
+test('管理员重置保留 UUID，撤销旧凭据，重置码只能配合专用验证使用一次', async t => {
+  const { open, post, mint, messages, uuid, accounts, fromGame, path } = await setup(t);
+  const first = open();
+  const registration = await post('/api/login', { ticket: first, ...credentials, token: await mint(first) });
+  const cookie = registration.cookie.split(';')[0];
+  const identity = { uuid, player: 'Juniper' };
+  const oldProof = await accounts.prepare(identity, credentials);
+  const original = accounts.lookup(identity);
+  const oldLogin = open();
+  const oldChange = open(uuid, 'Juniper', 180000, 'CHANGE');
+  function reset(target) {
+    const request = newTicket();
+    fromGame('RESET ' + request + ' ' + Buffer.from(target).toString('base64url'));
+    const [status, id, result, name, code] = messages.at(-1).split(' ');
+    assert.equal(id, request);
+    if (status === 'RESET_ERROR') return result;
+    assert.equal(status, 'RESET_OK');
+    assert.equal(result, uuid);
+    assert.equal(Buffer.from(name, 'base64url').toString(), identity.player);
+    assert.match(code, /^[\w-]{22}$/);
+    return code;
+  }
+  assert.equal(reset('NoSuchPlayer'), 'NOT_FOUND');
+  assert.ok(accounts.trusted(uuid, cookie.split('=')[1]));
+  const replaced = reset('jUnIpEr');
+  assert.equal((await post('/api/session', { ticket: oldLogin })).status, 410);
+  assert.equal((await post('/api/session', { ticket: oldChange })).status, 410);
+  assert.throws(() => accounts.commit(identity, oldProof, null, false, 30), /登录凭据/);
+  assert.equal(accounts.trusted(uuid, cookie.split('=')[1]), false);
+  const resetCode = reset(uuid.toUpperCase());
+  assert.notEqual(resetCode, replaced);
+  const reopened = new Accounts(path);
+  const stored = reopened.lookup(identity);
+  reopened.close();
+  assert.equal(stored.created_at, original.created_at);
+  assert.notEqual(stored.reset_digest, resetCode);
+  assert.ok(stored.reset_expires > Date.now());
+  const ticket = open();
+  const session = (await post('/api/session', { ticket }, cookie)).body;
+  assert.equal(session.action, 'reset_password');
+  assert.equal(session.remembered, false);
+  assert.equal(session.resetCode, undefined);
+  const next = { ticket, resetCode, newPassword: 'fresh-passphrase' };
+  const token = () => mint(ticket, 'reset_password');
+  assert.equal((await post('/api/login', next)).status, 403);
+  assert.equal((await post('/api/login', { ticket, ...credentials, useDevice: true, token: await token() }, cookie)).status, 401);
+  assert.equal((await post('/api/login', { ...next, resetCode: replaced, token: await token() })).status, 401);
+  assert.equal((await post('/api/login', { ...next, newPassword: '123', token: await token() })).status, 400);
+  assert.equal((await post('/api/login', { ...next, token: await token() })).status, 200);
+  assert.equal((await post('/api/session', { ticket })).status, 410);
+  assert.equal(accounts.lookup(identity).reset_digest, null);
+  await assert.rejects(accounts.prepare(identity, credentials), /密码不正确/);
+  await accounts.prepare(identity, { password: next.newPassword });
+  assert.equal((await post('/api/session', { ticket: open() })).body.action, 'login');
+});
+
+test('重置码在写入前失效时拒绝提交，过期后不开放重新注册', async t => {
+  const { open, post, uuid, accounts } = await legacyAccount(t);
+  const session = { uuid, player: 'Juniper' };
+  const { code } = accounts.resetPassword(uuid);
+  const proof = await accounts.prepare(session, { resetCode: code, newPassword: 'another-password' });
+  accounts.resetPassword(uuid);
+  assert.throws(() => accounts.commit(session, proof, null, false, 30), /重置码已失效/);
+  accounts.db.prepare('UPDATE password_resets SET expires = 1 WHERE uuid = ?').run(uuid);
+  assert.equal((await post('/api/session', { ticket: open() })).status, 410);
+  assert.equal((await post('/api/session', { ticket: open(randomUUID(), 'Juniper') })).status, 409);
+  assert.ok(accounts.lookup(session).reset_digest);
+});
+
 test('严格模式发题、静态资源和伪造令牌拒绝', async t => {
   assert.equal(resolveCaptchaOptions(captchaOptions).challengeRounds, 1);
   const { base, post, open, messages } = await setup(t, true);
+  assert.match((await post('/')).body, /rel="icon".*favicon\.svg/);
+  assert.match((await post('/favicon.svg')).body, /<svg /);
+  assert.ok((await post('/favicon.ico')).body.startsWith('\x00\x00\x01\x00\x02\x00'));
+  assert.equal((await post('/apple-touch-icon.png')).body.slice(1, 4), 'PNG');
   for (const path of ['/', '/style.css', '/app.js', '/valley.svg', '/captcha/assets/captcha.js', '/captcha/assets/pow-worker.js']) {
     assert.equal((await post(path)).status, 200);
   }

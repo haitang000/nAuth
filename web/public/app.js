@@ -157,6 +157,7 @@ async function start() {
   const { player, action, remaining, remembered, days } = await withLoader('正在连接游戏服务器…', 'session');
   const bind = action === 'bind';
   const changing = action === 'change_password';
+  const resetting = action === 'reset_password';
   const retryChange = '请在游戏中重新输入 /nauth changepassword。';
   const end = started + remaining;
   const updateClock = () => {
@@ -166,26 +167,29 @@ async function start() {
   };
   $('#credentials h1').textContent = bind ? '设置密码' : '密码登录';
   $('#message').textContent = bind ? '首次进入服务器，请为 ' + player + ' 设置密码。' : '请输入 ' + player + ' 的密码。';
-  if (changing) {
-    document.title = '修改密码';
-    $('#credentials h1').textContent = '修改密码';
-    $('#message').textContent = '正在为 ' + player + ' 修改登录密码。';
-    $('label[for=password]').textContent = '旧密码';
-    $('#password').placeholder = '请输入当前密码';
+  if (changing || resetting) {
+    document.title = resetting ? '重置密码' : '修改密码';
+    $('#credentials h1').textContent = document.title;
+    $('#message').textContent = resetting
+      ? '请输入管理员给你的重置码，为 ' + player + ' 设置新密码。'
+      : '正在为 ' + player + ' 修改登录密码。';
+    $('label[for=password]').textContent = resetting ? '一次性重置码' : '旧密码';
+    $('#password').placeholder = resetting ? '输入或粘贴重置码' : '请输入当前密码';
+    if (resetting) $('#password').autocomplete = 'one-time-code';
     $('#changeRow').hidden = false;
     $('#replacement').disabled = false;
     $('#replacement').required = true;
     $('label[for=confirm]').textContent = '确认新密码';
     $('#confirm').placeholder = '再输入一次新密码';
-    $('#credentials .remember').hidden = true;
-    $('#changeNote').hidden = false;
-    $('footer').textContent = '请勿在游戏聊天栏中输入密码或分享改密链接';
+    $('#credentials .remember').hidden = changing;
+    $('#changeNote').hidden = !changing;
+    $('footer').textContent = resetting ? '请勿分享重置码或在游戏聊天栏中输入密码' : '请勿在游戏聊天栏中输入密码或分享改密链接';
   } else if (bind) {
     $('#password').autocomplete = 'new-password';
     $('#password').minLength = 10;
     $('#password').placeholder = '至少 10 位';
   }
-  if (bind || changing) {
+  if (bind || changing || resetting) {
     $('#confirmRow').hidden = false;
     $('#confirm').required = true;
   }
@@ -196,7 +200,8 @@ async function start() {
     ? '通过后会自动注册并登录。'
     : '通过后会自动以 ' + player + ' 的身份进入游戏。';
   if (changing) $('#verifyMessage').textContent = '完成验证后将核对旧密码并保存新密码。';
-  let useDevice = !changing && remembered;
+  if (resetting) $('#verifyMessage').textContent = '完成验证后将核对重置码，保存新密码并登录。';
+  let useDevice = action === 'login' && remembered;
   let submitting = false;
   let reminder;
 
@@ -281,16 +286,19 @@ async function start() {
         finish('密码已修改', '所有浏览器的免密登录已撤销。可以关闭此页，回到游戏了。', true);
         return;
       }
-      const credentials = useDevice ? { useDevice: true } : { password: $('#password').value };
+      const credentials = resetting
+        ? { resetCode: $('#password').value.trim(), newPassword: $('#replacement').value }
+        : useDevice ? { useDevice: true } : { password: $('#password').value };
       const remember = $(useDevice ? '#deviceRemember input' : '#remember').checked;
-      const result = await withLoader(bind ? '正在注册并登录…' : '正在登录…', 'login', { ...credentials, token, remember });
+      const result = await withLoader(resetting ? '正在重置密码并登录…' : bind ? '正在注册并登录…' : '正在登录…',
+        'login', { ...credentials, token, remember });
       if (done) return;
       if (result.reminder) {
         reminder = result.reminder;
         $('#password').value = '';
         return showReminder();
       }
-      finish(bind ? '注册成功' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
+      finish(resetting ? '密码已重置' : bind ? '注册成功' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
     } catch (error) {
       if (done) return;
       if (error.status === 410) return finish('链接已失效', changing ? retryChange : error.message);
@@ -328,7 +336,12 @@ async function start() {
       $('#replacement').focus();
       return;
     }
-    if ((bind || changing) && $('#confirm').value !== $(changing ? '#replacement' : '#password').value) {
+    if (resetting && $('#replacement').value === $('#password').value.trim()) {
+      $('#error').textContent = '请勿将重置码用作新密码。';
+      $('#replacement').focus();
+      return;
+    }
+    if ((bind || changing || resetting) && $('#confirm').value !== $(bind ? '#password' : '#replacement').value) {
       $('#error').textContent = '两次输入的密码不一致。';
       $('#confirm').focus();
       return;

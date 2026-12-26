@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" shape-rendering="crispEdges">
+  <title>nAuth</title>
+  <path fill="#103c36" d="M6 0h4v1h3v1h2v8h-1v2h-2v2h-2v1H9v1H7v-1H6v-1H4v-2H2v-2H1V2h2V1h3z"/>
+  <path fill="#8af0bc" d="M6 1h4v1h3v1h1v6h-1v2h-2v2H9v1H7v-1H5v-2H3V9H2V3h1V2h3z"/>
+  <path fill="#199369" d="M6 3h4v1h3v5h-1v1h-1v1h-1v1H9v1H7v-1H6v-1H5v-1H4V9H3V4h3z"/>
+  <path fill="#11664f" d="M8 3h2v1h3v5h-1v1h-1v1h-1v1H9v1H8z"/>
+  <path fill="#103c36" d="M4 8h2v1h2V8h1V7h1V6h2v2h-1v1h-1v1H9v1H8v1H6v-1H5v-1H4z"/>
+  <path fill="#fffbe4" d="M4 7h2v1h1v1h1V8h1V7h1V6h1V5h1v2h-1v1h-1v1H9v1H8v1H6v-1H5V9H4z"/>
+</svg>
