@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -137,6 +137,97 @@ test('旧版自选用户名升级为游戏名，保留 UUID、密码和设备，
   } finally {
     upgraded.close();
   }
+});
+
+async function legacyAccount(t, password = 'small') {
+  const app = await setup(t);
+  // Simulate an existing account without allowing registrations to create short passwords.
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64, { N: 65536, r: 8, p: 2, maxmem: 96 * 1024 * 1024 });
+  app.accounts.db.prepare('INSERT INTO accounts VALUES (?, ?, ?, ?, 1, 1)')
+    .run(app.uuid, 'Juniper', salt, hash);
+  async function login(ticket, value = password) {
+    const token = await app.mint(ticket, 'login');
+    return app.post('/api/login', { ticket, password: value, token, remember: true });
+  }
+  return { ...app, login };
+}
+
+test('短密码仅限旧账号，错误密码不会触发提醒，第五次验证成功仍可跳过', async t => {
+  const { open, login, post, mint, messages } = await legacyAccount(t, 'x');
+  const fresh = open(randomUUID(), 'NewPlayer');
+  assert.equal((await post('/api/login', { ticket: fresh, password: '123456789', token: await mint(fresh) })).status, 400);
+  const ticket = open();
+  for (const value of ['bad', 'wrong', '1234', '123456789']) {
+    const wrong = await login(ticket, value);
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.reminder, undefined);
+  }
+  const result = await login(ticket);
+  const { reminder } = result.body;
+  assert.match(reminder, /^[\w-]{43}$/);
+  assert.equal(result.cookie, undefined);
+  assert.deepEqual(messages, []);
+  const skip = { ticket, reminder, choice: 'skip' };
+  const logged = await post('/api/password', skip);
+  assert.equal(logged.body.ok, true);
+  assert.equal(messages.filter(m => m.startsWith('PASS ')).length, 1);
+  assert.equal((await post('/api/password', skip)).status, 410);
+  const next = open();
+  assert.equal((await post('/api/session', { ticket: next }, logged.cookie.split(';')[0])).body.remembered, true);
+  const again = await login(next);
+  assert.ok(again.body.reminder && again.body.reminder !== reminder);
+});
+
+test('改密只接受本次验证凭据，单轮人机验证后放行一次，旧密码和旧设备失效', async t => {
+  const { open, login, post, accounts, uuid, messages } = await legacyAccount(t, '123456789');
+  const first = open();
+  const old = await post('/api/password', {
+    ticket: first, reminder: (await login(first)).body.reminder, choice: 'skip'
+  });
+  const oldCookie = old.cookie.split(';')[0];
+  const ticket = open();
+  const stale = open();
+  const other = (await login(stale)).body.reminder;
+  const { reminder } = (await login(ticket)).body;
+  const change = { ticket, reminder, choice: 'change', password: 'abcdefghij' };
+  assert.equal((await post('/api/password', { ...change, reminder: other })).status, 403);
+  assert.equal((await post('/api/password', { ...change, reminder: undefined })).status, 403);
+  assert.equal((await post('/api/password', { ...change, password: '123456789' })).status, 400);
+  assert.equal((await post('/api/password', { ...change, choice: undefined })).status, 400);
+  assert.equal((await post('/api/session', { ticket })).body.reminder, undefined);
+  assert.equal(messages.filter(m => m.startsWith('PASS ')).length, 1);
+  const before = accounts.lookup({ uuid, player: 'Juniper' });
+  const results = await Promise.all([post('/api/password', change), post('/api/password', change)]);
+  const success = results.find(r => r.status === 200);
+  assert.ok(success && results.some(r => r.status === 409 || r.status === 410));
+  const after = accounts.lookup({ uuid, player: 'Juniper' });
+  assert.notDeepEqual(before.salt, after.salt);
+  assert.notDeepEqual(before.password_hash, after.password_hash);
+  assert.equal(messages.filter(m => m.startsWith('PASS ')).length, 2);
+  assert.equal((await post('/api/password', { ticket: stale, reminder: other, choice: 'skip' })).status, 401);
+  const next = open();
+  assert.equal((await post('/api/session', { ticket: next }, oldCookie)).body.remembered, false);
+  assert.equal((await post('/api/session', { ticket: next }, success.cookie.split(';')[0])).body.remembered, true);
+  assert.equal((await login(next)).status, 401);
+  assert.deepEqual((await login(next, change.password)).body, { ok: true });
+});
+
+test('改密过程中游戏断线，旧密码保持有效且不放行', async t => {
+  const { open, login, post, fromGame, accounts, messages } = await legacyAccount(t);
+  const ticket = open();
+  const { reminder } = (await login(ticket)).body;
+  const derive = accounts.newPassword.bind(accounts);
+  accounts.newPassword = password => {
+    const pending = derive(password);
+    fromGame('CLOSE ' + ticket);
+    return pending;
+  };
+  const change = { ticket, reminder, choice: 'change', password: 'new-password-120' };
+  assert.equal((await post('/api/password', change)).status, 410);
+  assert.equal((await post('/api/password', { ticket, reminder, choice: 'skip' })).status, 410);
+  assert.deepEqual(messages, []);
+  assert.ok((await login(open())).body.reminder);
 });
 
 test('严格模式发题、静态资源和伪造令牌拒绝', async t => {

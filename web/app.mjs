@@ -81,6 +81,37 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
     for (const [key, value] of limits) if (value.until <= Date.now()) limits.delete(key);
   }, 15000).unref();
 
+  async function verifyLogin(s, ip, action, body, cookie) {
+    throttle('login:' + s.uuid, 8);
+    s.attempts++;
+    const binding = s.binding;
+    delete s.binding;
+    if (!binding || binding.ip !== ip || binding.action !== action ||
+        !await captcha.consumeToken({ ...binding, token: body.token }))
+      throw new Problem('人机验证无效或已过期，请重新验证。', 403);
+    check(s);
+    const proof = await accounts.prepare(s, body, cookie);
+    check(s);
+    const remember = body.remember === true;
+    if (proof.shortPassword) {
+      // Only the browser that proved the password gets this extra secret. The QR link alone cannot continue.
+      s.reminder = { id: nonce(), ip, proof, remember };
+      return { reminder: s.reminder.id };
+    }
+    return { proof, remember };
+  }
+
+  async function completeReminder(s, ip, body) {
+    const pending = s.reminder;
+    if (!pending || pending.ip !== ip || pending.id !== body.reminder)
+      throw new Problem('改密提示已失效，请重新登录。', 403);
+    if (body.choice === 'skip') return pending;
+    if (body.choice !== 'change') throw new Problem('请选择修改密码或稍后修改。');
+    throttle('change:' + s.uuid, 8);
+    const replacement = await accounts.newPassword(body.password);
+    return { proof: { ...pending.proof, replacement }, remember: pending.remember };
+  }
+
   async function handle(req, res) {
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -94,7 +125,7 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
     }
     if (req.method === 'POST' && req.headers.origin !== origin) throw new Problem('请求来源无效。', 403);
     if (req.url.startsWith('/captcha/') && await captchaHttp(req, res)) return;
-    if (req.method !== 'POST' || !['/api/session', '/api/intent', '/api/login'].includes(req.url))
+    if (req.method !== 'POST' || !['/api/session', '/api/intent', '/api/login', '/api/password'].includes(req.url))
       throw new Problem('页面不存在。', 404);
     const ip = getClientIp(req, proxies);
     throttle('ip:' + ip, 90);
@@ -114,7 +145,8 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
         remembered: Boolean(trusted), days });
     }
     if (s.busy) throw new Problem('正在处理登录，请稍候。', 409);
-    if (s.attempts >= 5) throw new Problem('尝试次数过多，请重新连接游戏。', 429);
+    const continuing = req.url === '/api/password';
+    if (!continuing && s.attempts >= 5) throw new Problem('尝试次数过多，请重新连接游戏。', 429);
     s.busy = true;
     try {
       if (req.url === '/api/intent') {
@@ -123,18 +155,11 @@ export function createApp({ accounts, captcha, origin, proxies = [], matchIp = t
         const { intent } = await captcha.createIntent(s.binding);
         return sendJson(res, 200, { intent });
       }
-      throttle('login:' + s.uuid, 8);
-      s.attempts++;
-      const binding = s.binding;
-      delete s.binding;
-      if (!binding || binding.ip !== ip || binding.action !== action ||
-          !await captcha.consumeToken({ ...binding, token: body.token }))
-        throw new Problem('人机验证无效或已过期，请重新验证。', 403);
-      check(s);
-      const proof = await accounts.prepare(s, body, cookie);
+      const result = continuing ? await completeReminder(s, ip, body) : await verifyLogin(s, ip, action, body, cookie);
+      if (result.reminder) return sendJson(res, 200, { reminder: result.reminder });
       await ask(s, 'CHECK', 'COMMIT');
       check(s);
-      const token = accounts.commit(s, proof, cookie, body.remember === true, days);
+      const token = accounts.commit(s, result.proof, cookie, result.remember, days);
       try {
         await ask(s, 'PASS', 'ACK');
       } finally {

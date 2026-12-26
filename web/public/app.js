@@ -2,7 +2,8 @@
 const $ = selector => document.querySelector(selector);
 const ticket = location.hash.slice(1);
 history.replaceState(null, '', '/');
-const form = $('form');
+const form = $('#credentials');
+const passwordReminder = $('#passwordReminder');
 const verification = $('#verification');
 const captchaBox = $('#captcha');
 const back = $('#switch');
@@ -94,7 +95,7 @@ async function withLoader(message, path, data) {
   slide(loadingPage);
   try {
     const result = await api(path, data);
-    if (path === 'login') clearInterval(timer);
+    if (result.ok) clearInterval(timer);
     return result;
   } finally {
     const left = (path === 'session' ? 440 : 640) - (performance.now() - started);
@@ -143,6 +144,7 @@ function finish(title, message, success = false) {
   slide(result);
   widget?.destroy();
   form.reset();
+  passwordReminder.reset();
   result.focus({ preventScroll: true });
 }
 
@@ -164,6 +166,8 @@ async function start() {
   $('#message').textContent = bind ? '首次进入服务器，请为 ' + player + ' 设置密码。' : '请输入 ' + player + ' 的密码。';
   if (bind) {
     $('#password').autocomplete = 'new-password';
+    $('#password').minLength = 10;
+    $('#password').placeholder = '至少 10 位';
     $('#confirmRow').hidden = false;
     $('#confirm').required = true;
   }
@@ -175,6 +179,7 @@ async function start() {
     : '通过后会自动以 ' + player + ' 的身份进入游戏。';
   let useDevice = remembered;
   let submitting = false;
+  let reminder;
 
   function showCredentials(message = '') {
     if (useDevice) $('#remember').checked = $('#deviceRemember input').checked;
@@ -204,7 +209,47 @@ async function start() {
     });
   }
 
-  // Only nCaptcha's success event can initiate the final server-side login.
+  function showReminder(message = '') {
+    $('#reminderPlayer').textContent = player;
+    $('#passwordError').textContent = message;
+    clock.hidden = false;
+    slide(passwordReminder);
+    $('#reminderHeading').focus({ preventScroll: true });
+  }
+
+  async function completeReminder(choice) {
+    if (done || submitting || current !== passwordReminder || !reminder) return;
+    const change = choice === 'change';
+    const data = { reminder, choice };
+    if (change) {
+      data.password = $('#newPassword').value;
+      if (data.password !== $('#confirmNew').value) {
+        $('#passwordError').textContent = '两次输入的新密码不一致。';
+        $('#confirmNew').focus();
+        return;
+      }
+    }
+    submitting = true;
+    try {
+      await withLoader(change ? '正在修改密码并登录…' : '正在登录…', 'password', data);
+      reminder = null;
+      finish(change ? '密码已修改' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
+    } catch (error) {
+      if (done) return;
+      if ([401, 403, 410].includes(error.status)) return finish('请重新登录', error.message);
+      showReminder(error.status ? error.message : '连接失败，请检查网络后重试。');
+    } finally {
+      submitting = false;
+    }
+  }
+
+  passwordReminder.onsubmit = event => {
+    event.preventDefault();
+    void completeReminder('change');
+  };
+  $('#skipPassword').onclick = () => void completeReminder('skip');
+
+  // Only nCaptcha's success event can initiate login.
   async function login(token) {
     if (done || submitting || current !== verification || !token) return;
     submitting = true;
@@ -212,7 +257,13 @@ async function start() {
     try {
       const credentials = useDevice ? { useDevice: true } : { password: $('#password').value };
       const remember = $(useDevice ? '#deviceRemember input' : '#remember').checked;
-      await withLoader(bind ? '正在注册并登录…' : '正在登录…', 'login', { ...credentials, token, remember });
+      const result = await withLoader(bind ? '正在注册并登录…' : '正在登录…', 'login', { ...credentials, token, remember });
+      if (done) return;
+      if (result.reminder) {
+        reminder = result.reminder;
+        $('#password').value = '';
+        return showReminder();
+      }
       finish(bind ? '注册成功' : '验证成功', player + ' 已获准进入服务器。可以关闭此页，回到游戏了。', true);
     } catch (error) {
       if (done) return;

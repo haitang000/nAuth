@@ -69,6 +69,22 @@ export class Accounts {
       .get(digest(cookie), uuid, Date.now());
   }
 
+  async #derivePassword(password, salt = randomBytes(16)) {
+    if (this.active >= 2) throw new Problem('登录人数较多，请稍后重试。', 503);
+    this.active++;
+    try {
+      return { salt, hash: await key(password, salt) };
+    } finally {
+      this.active--;
+    }
+  }
+
+  newPassword(password) {
+    if (typeof password !== 'string' || password.length < 10 || password.length > 128)
+      throw new Problem('密码需 10–128 位。');
+    return this.#derivePassword(password);
+  }
+
   async prepare(session, body, cookie) {
     const account = this.lookup(session);
     if (body.useDevice === true) {
@@ -76,22 +92,12 @@ export class Accounts {
       return { device: cookie };
     }
     const { password } = body;
-    if (typeof password !== 'string' || password.length < 10 || password.length > 128) {
-      throw new Problem('密码需 10–128 位。');
-    }
-    if (this.active >= 2) throw new Problem('登录人数较多，请稍后重试。', 503);
-    this.active++;
-    try {
-      const salt = account?.salt ?? randomBytes(16);
-      const hash = await key(password, salt);
-      if (account) {
-        if (!timingSafeEqual(hash, account.password_hash)) throw new Problem('密码不正确。', 401);
-        return { login: true };
-      }
-      return { salt, hash };
-    } finally {
-      this.active--;
-    }
+    if (!account) return this.newPassword(password);
+    if (typeof password !== 'string' || !password.length || password.length > 128)
+      throw new Problem('请输入密码，最多 128 位。');
+    const { hash } = await this.#derivePassword(password, account.salt);
+    if (!timingSafeEqual(hash, account.password_hash)) throw new Problem('密码不正确。', 401);
+    return { verifiedHash: hash, shortPassword: password.length < 10 };
   }
 
   // No await inside the transaction. Recheck identity and device after the game thread's reply.
@@ -106,8 +112,16 @@ export class Accounts {
         this.db.prepare('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?)')
           .run(uuid, player, proof.salt, proof.hash, now, now);
       } else {
-        if (!account || !(proof.login || (proof.device && this.trusted(uuid, proof.device))))
+        // A parallel password change invalidates any outstanding login or reminder.
+        const verified = account && proof.verifiedHash && timingSafeEqual(proof.verifiedHash, account.password_hash);
+        if (!account || !(verified || (proof.device && this.trusted(uuid, proof.device))))
           throw new Problem('登录凭据已失效，请重新登录。', 401);
+        if (proof.replacement) {
+          if (!verified || !proof.shortPassword) throw new Problem('请重新验证旧密码。', 401);
+          this.db.prepare('UPDATE accounts SET salt = ?, password_hash = ? WHERE uuid = ?')
+            .run(proof.replacement.salt, proof.replacement.hash, uuid);
+          this.forget(uuid);
+        }
         this.db.prepare('UPDATE accounts SET player = ?, last_login = ? WHERE uuid = ?').run(player, now, uuid);
       }
       this.db.prepare('DELETE FROM devices WHERE expires <= ?').run(now);

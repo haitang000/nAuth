@@ -23,7 +23,7 @@
         <p id="message"></p>
         <fieldset>
           <label for="password">密码</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" required minlength="10" maxlength="128" placeholder="至少 10 位">
+          <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="请输入密码">
           <div id="confirmRow" hidden>
             <label for="confirm">确认密码</label>
             <input id="confirm" type="password" autocomplete="new-password" maxlength="128" placeholder="再输入一次密码">
@@ -47,6 +47,20 @@
           </div>
         </div>
       </section>
+      <form id="passwordReminder" class="panel" hidden aria-labelledby="reminderHeading">
+        <h1 id="reminderHeading" tabindex="-1">建议修改密码</h1>
+        <p>你的旧密码不足 10 位。建议现在为 <strong id="reminderPlayer"></strong> 设置新密码，也可以稍后修改。</p>
+        <fieldset>
+          <label for="newPassword">新密码</label>
+          <input id="newPassword" name="newPassword" type="password" autocomplete="new-password" required minlength="10" maxlength="128" placeholder="10–128 位">
+          <label for="confirmNew">确认新密码</label>
+          <input id="confirmNew" type="password" autocomplete="new-password" required maxlength="128" placeholder="再输入一次新密码">
+        </fieldset>
+        <p class="deviceNote">修改后，其他设备需要重新输入密码。</p>
+        <div class="feedback"><p id="passwordError" role="alert"></p></div>
+        <button type="submit">修改并登录 <span aria-hidden="true">→</span></button>
+        <button id="skipPassword" type="button">稍后修改，直接登录</button>
+      </form>
       <section id="result" class="panel" hidden tabindex="-1" role="status">
         <svg aria-hidden="true" viewBox="0 0 11 8" width="44" height="32" fill="currentColor"></svg>
         <h1></h1>

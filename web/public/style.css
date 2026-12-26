@@ -89,8 +89,10 @@ button:enabled:active { transform: scale(.975) }
   --captcha-dialog-radius: var(--panel-radius);
   min-height: 48px;
 }
-#error, #verifyError { color: #ab3021; font-size: 14px }
-#error:not(:empty) { padding-bottom: 14px }
+.deviceNote { margin-bottom: 16px; font-size: 13px }
+#skipPassword { display: block; width: 100%; margin-top: 6px; padding: 10px; font-size: 14px }
+#error, #verifyError, #passwordError { color: #ab3021; font-size: 14px }
+#error:not(:empty), #passwordError:not(:empty) { padding-bottom: 14px }
 #verifyError:not(:empty) { padding-top: 12px }
 button[type=submit] {
   display: flex; justify-content: center; align-items: center; gap: 12px;
@@ -101,7 +103,7 @@ button[type=submit] span { font: 20px/1 system-ui, sans-serif }
 button:disabled { cursor: wait }
 @media (hover: hover) and (pointer: fine) {
   button[type=submit]:enabled:hover { background: #0c5744 }
-  #switch:hover { text-decoration: underline }
+  #switch:hover, #skipPassword:hover { text-decoration: underline }
 }
 @media (prefers-reduced-motion: reduce) {
   .pixels i { animation: none }
